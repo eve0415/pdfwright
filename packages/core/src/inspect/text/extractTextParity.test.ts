@@ -104,7 +104,7 @@ it.each([
       ' (A\\\rB\\\r\nC\\\nD\rE\r\nF\nG)] TJ ET EMC',
     intended: 'Literal text',
     split: '(Across',
-    expected: '45f6843b12bca51316964903df9952ec8bf8008a7b0d9b8eb55cfbb22d2b8a0c',
+    expected: 'a91d2478e98577636c081cf9318aefb1b2c036077b90671c86d20e07445a674e',
   },
 ])('preserves complete inspection results and charges for $name', async ({ content, intended, split, expected }) => {
   const document = fixture(content, split);

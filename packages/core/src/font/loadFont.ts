@@ -46,7 +46,7 @@ import { MAX_TO_UNICODE_UNITS } from './cmap/parseCMap.ts';
 import { cidToGid, cidVertical, cidWidths, collectionOf, descendantOf } from './compositeFont.ts';
 import { glyphNameText } from './encoding/glyphNames.ts';
 import { isPredefinedEncodingName } from './encoding/simpleEncodings.ts';
-import { ESTIMATED_EXTENT, readDescriptor, verticalExtent } from './fontDescriptor.ts';
+import { ESTIMATED_EXTENT, capHeight, readDescriptor, verticalExtent } from './fontDescriptor.ts';
 import { keepWrittenForm } from './fontValueComparison.ts';
 import { withoutSubsetTag } from './fontValues.ts';
 import { simpleGlyphNames, simpleWidths } from './simpleFont.ts';
@@ -503,6 +503,7 @@ const standardWidths = (metrics: Standard14Metrics | undefined, names: EncodingT
     },
     entries: 0,
     problems: [],
+    widest: 0,
   };
 };
 
@@ -738,6 +739,7 @@ const simpleModel = (context: LoadContext, loaded: Loaded): ModelParts => {
           // The shape of the Type 3 fonts Chromium prints, whose glyph `g0` is taken to be the source font's .notdef glyph as a house rule, since the file does not say so: a FontDescriptor, and every Differences name `g` followed by uppercase hexadecimal digits, the source font's glyph index.
           chromium: glyphIndexNames && descriptor.dictionary !== undefined,
           fontBBox: fontBBoxOf(context, dictionary),
+          widest: Math.abs((widths?.widest ?? 0) * glyphMatrix[0]),
         }
       : undefined;
   const fontName = loaded.baseFont === undefined ? undefined : withoutSubsetTag(latin1(loaded.baseFont));
@@ -808,6 +810,7 @@ const simpleModel = (context: LoadContext, loaded: Loaded): ModelParts => {
       writingMode: 0,
       glyphMatrix,
       verticalExtent: extentWithMetrics(verticalExtent(source, descriptor.dictionary, subtype === 'Type3' ? dictionary.get(FONT_BBOX) : undefined), standard),
+      capHeight: capHeight(source, descriptor.dictionary),
       collectionMap: undefined,
       type3,
       ...embeddedTablesOf(context, kept),
@@ -1097,6 +1100,7 @@ const compositeModel = (context: LoadContext, loaded: Loaded): ModelParts => {
       writingMode,
       glyphMatrix: THOUSANDTH,
       verticalExtent: verticalExtent(source, descriptorDictionary),
+      capHeight: capHeight(source, descriptorDictionary),
       collectionMap: mapName === undefined ? undefined : { name: mapName, available: ucs2 !== undefined },
       type3: undefined,
       ...embeddedTablesOf(context, kept),
@@ -1202,6 +1206,7 @@ export const loadFont = (
       writingMode: 0,
       glyphMatrix: THOUSANDTH,
       verticalExtent: ESTIMATED_EXTENT,
+      capHeight: undefined,
       toUnicode: 'absent',
       encoding: { kind: 'unreadable', reason },
       glyphEncoding: undefined,

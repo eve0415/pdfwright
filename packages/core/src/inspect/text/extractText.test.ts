@@ -90,6 +90,27 @@ const versionInObjectStream = (content: string): Uint8Array =>
     },
   ]).bytes;
 
+// What extracting a page charges that shows A in `sequences` sequences with the tag, which name one property list whose ActualText is a string of `length` characters.
+const chargedNaming = (tag: string, sequences: number, length: number): number => {
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [
+        {
+          content: `BT /F1 10 Tf ${Array.from({ length: sequences }, () => `/${tag} /P BDC (A) Tj EMC`).join(' ')} ET`,
+          resources: `${FONT_RESOURCES}/Properties<</P 120 0 R>>`,
+        },
+      ],
+      objects: [...FONTS, { number: 120, body: `<</ActualText(${'x'.repeat(length)})>>` }],
+    }),
+  );
+  const budget = createBudget([document]);
+  budget.run(() => extractText(document, 0));
+  return budget.processedBytes.spent;
+};
+
+// What extracting that page charges more for an ActualText 800 characters longer.
+const chargedForLongerText = (tag: string, sequences: number): number => chargedNaming(tag, sequences, 1000) - chargedNaming(tag, sequences, 200);
+
 const round = (values: ReadonlyArray<number>): Array<number> => values.map(value => Math.round(value * 1e6) / 1e6 + 0);
 
 const origins = (shown: ReadonlyArray<PageGlyph>): Array<Array<number>> => shown.map(glyph => round(glyph.origin));
@@ -168,17 +189,17 @@ const type3Font = (procedure: string): ReadonlyArray<TestObject> => [
   { number: 106, body: streamBody('', procedure) },
 ];
 
-// A Type 3 font whose code 97 (a) is 1000 glyph units wide and drawn by one procedure.
+// A Type 3 font whose code 97 (a) is `width` glyph units wide, 1000 when omitted, and drawn by one procedure.
 const type3Glyphs = (
   content: string,
-  { matrix, bbox = '0 0 0 0', procedure }: { matrix: string; bbox?: string; procedure: string },
+  { matrix, bbox = '0 0 0 0', width = 1000, procedure }: { matrix: string; bbox?: string; width?: number; procedure: string },
 ): ReadonlyArray<PageGlyph> =>
   glyphs(
     content,
     [
       {
         number: 105,
-        body: `<</Type/Font/Subtype/Type3/FontBBox[${bbox}]/FontMatrix[${matrix}]/CharProcs<</a 106 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]>>`,
+        body: `<</Type/Font/Subtype/Type3/FontBBox[${bbox}]/FontMatrix[${matrix}]/CharProcs<</a 106 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[${String(width)}]>>`,
       },
       { number: 106, body: streamBody('', procedure) },
     ],
@@ -382,6 +403,26 @@ describe('text extraction', () => {
       ['P', 3],
       ['Artifact', undefined],
     ]);
+  });
+
+  it('shares one list of marked-content sequences between the glyphs shown while the same sequences are open', () => {
+    // The second BMC opens a sequence and the first EMC ends it, so the glyphs before, inside and after it have lists of their own.
+    const lists = glyphs('/P <</MCID 3>> BDC BT /F1 10 Tf (A) Tj (AB) Tj /Q BMC (A) Tj (B) Tj EMC (A) Tj ET EMC').map(glyph => glyph.markedContent);
+    expect(lists.map(list => list.map(({ tag, mcid }) => [latin1Text(tag), mcid]))).toStrictEqual([
+      [['P', 3]],
+      [['P', 3]],
+      [['P', 3]],
+      [
+        ['P', 3],
+        ['Q', undefined],
+      ],
+      [
+        ['P', 3],
+        ['Q', undefined],
+      ],
+      [['P', 3]],
+    ]);
+    expect(lists.map(list => lists.indexOf(list))).toStrictEqual([0, 0, 0, 3, 3, 5]);
   });
 
   it('shares tag arrays with equal decoded bytes even past the stream’s shared names', () => {
@@ -909,6 +950,12 @@ describe('text extraction', () => {
       expect([text.actualText, text.complete]).toStrictEqual([expected, true]);
     });
 
+    it('charges a string that several sequences name through one property list once, at its length', () => {
+      // A Q sequence reads the property list and not its ActualText, so what it charges for a longer string is the parse of the list alone.
+      const parsed = chargedForLongerText('Q', 1);
+      expect([chargedForLongerText('Span', 1), chargedForLongerText('Span', 3)]).toStrictEqual([parsed + 800, parsed + 800]);
+    });
+
     it('lists no span inside which no glyph is shown', () => {
       const text = spans('/Span <</ActualText (x)>> BDC EMC BT /F1 10 Tf (A) Tj ET');
       expect([text.actualText, text.glyphs.map(glyph => glyph.actualText)]).toStrictEqual([[], [undefined]]);
@@ -1201,7 +1248,91 @@ describe('text extraction', () => {
       expect(flags('1 0 0.9999 0.0001 0 0 cm BT /F1 10 Tf 100 200 Td (A) Tj ET')).toStrictEqual([[false, 'degenerate']]);
     });
 
-    it('measures a Type 3 glyph by the text-space unit, whatever its font matrix', () => {
+    it.each([
+      ['its UserUnit makes half a point of', 2, '0.25', true],
+      ['is under half a point with its UserUnit', 2, '0.2499', false],
+      // 7.7.3.3, Table 30 has UserUnit a positive number in a range each reader chooses, so one below 1 reads as the default of 1.
+      ['is half a unit of user space on a page whose UserUnit is below 1', 0.5, '0.5', true],
+      ['is under half a unit of user space on a page whose UserUnit is not positive', -4, '0.4999', false],
+    ])('measures the em square on paper: text that %s', (_, userUnit, size, visible) => {
+      const glyph = one(extract({ content: `BT /F1 ${size} Tf (A) Tj ET`, resources: FONT_RESOURCES, entries: `/UserUnit ${String(userUnit)}` }).glyphs);
+      expect([glyph.visible, glyph.invisibleBecause]).toStrictEqual([visible, visible ? undefined : 'degenerate']);
+    });
+
+    it('reports a UserUnit that cannot be read with the page boxes, and measures the text at a UserUnit of 1', () => {
+      const text = extract({ content: 'BT /F1 0.4 Tf (A) Tj ET', resources: FONT_RESOURCES, entries: '/UserUnit (x)' });
+      expect([one(text.glyphs).invisibleBecause, text.complete, text.warnings.map(({ code }) => code)]).toStrictEqual([
+        'degenerate',
+        false,
+        ['content-unreadable'],
+      ]);
+    });
+
+    // A font drawn in device pixels, as Ghostscript writes bitmap fonts: an identity FontMatrix under a tiny Tf, so that a glyph of 48 units is seen where one unit of text space is not.
+    it.each<[string, string, { bbox?: string; width?: number; procedure: string }, boolean]>([
+      ['a d1 box half a point high', '0.0105 Tf', { procedure: '60 0 0 0 48 48 d1 0 0 48 48 re f' }, true],
+      ['a d1 box under half a point high', '0.0104 Tf', { procedure: '60 0 0 0 48 48 d1 0 0 48 48 re f' }, false],
+      ['a d1 box longer than it is high, as of a hyphen', '0.12 Tf', { procedure: '30 0 2 14 22 18 d1 2 14 20 4 re f' }, true],
+      ['a small d1 box in a FontBBox of its font, as of a full stop', '0.12 Tf', { bbox: '0 0 48 48', procedure: '15 0 5 0 8 3 d1 5 0 3 3 re f' }, true],
+      ['a FontBBox alone, after d0', '0.12 Tf', { bbox: '0 0 48 48', procedure: '60 0 d0 0 0 48 48 re f' }, true],
+      ['the d1 box of a glyph with no width', '0.12 Tf', { width: 0, procedure: '0 0 0 0 48 48 d1 0 0 48 48 re f' }, true],
+      ['a d1 box 19 times as high as the glyph is wide', '0.12 Tf', { width: 5, procedure: '5 0 0 0 5 96 d1 0 0 5 96 re f' }, true],
+      ['no box at all, after d0', '0.12 Tf', { procedure: '60 0 d0 0 0 48 48 re f' }, false],
+      ['a box flattened sideways', '0.12 Tf 0.1 Tz', { procedure: '60 0 0 0 48 48 d1 0 0 48 48 re f' }, false],
+    ])('sees a Type 3 glyph many units of text space high by its boxes: %s', (_, size, font, visible) => {
+      const glyph = one(type3Glyphs(`BT /T ${size} 100 200 Td (a) Tj ET`, { matrix: '1 0 0 1 0 0', width: 60, ...font }));
+      expect([glyph.visible, glyph.invisibleBecause]).toStrictEqual([visible, visible ? undefined : 'degenerate']);
+    });
+
+    it.each([
+      ['its d1 box', { procedure: '60 0 0 0 48 48 d1 0 0 48 48 re f' }],
+      ['the FontBBox after d0', { bbox: '0 0 48 48', procedure: '60 0 d0 0 0 48 48 re f' }],
+    ])('measures a cut into a Type 3 glyph many units of text space high by the whole of %s', (_, font) => {
+      // At 0.12 Tf from (100, 200) the glyph spans 200 to 205.76, and the fill hides it above 201.
+      const glyph = one(type3Glyphs('BT /T 0.12 Tf 100 200 Td (a) Tj ET 0 201 600 20 re f', { matrix: '1 0 0 1 0 0', width: 60, ...font }));
+      expect([glyph.covered, glyph.coreHidden]).toStrictEqual([false, 'partly']);
+    });
+
+    // Glyphs of a font drawn in device pixels, each shown from (100, 200) and hidden from 1/6 of its height up, or only in its lowest pixel.
+    it.each<[string, { size: string; from: string; to: string }, { bbox?: string; width: number; procedure: string }]>([
+      ['no width', { size: '0.12', from: '201', to: '200.12' }, { width: 0, procedure: '0 0 0 0 48 48 d1 0 0 48 48 re f' }],
+      ['a box far higher than its width', { size: '0.12', from: '202', to: '200.12' }, { width: 5, procedure: '5 0 0 0 5 96 d1 0 0 5 96 re f' }],
+      ['a box far higher than its width of a pixel', { size: '0.12', from: '202', to: '200.12' }, { width: 1, procedure: '1 0 0 0 1 96 d1 0 0 1 96 re f' }],
+      [
+        '12 pixels and no box of its own',
+        { size: '0.72', from: '201.44', to: '200.72' },
+        { bbox: '0 0 10 12', width: 10, procedure: '10 0 d0 0 0 10 12 re f' },
+      ],
+    ])('measures a cut into a Type 3 glyph drawn in device pixels by its whole height: a glyph with %s', (_, { size, from, to }, font) => {
+      const shown = [`0 ${from} 600 20 re f`, `0 190 600 ${String(Number(to) - 190)} re f`].map(
+        fill => one(type3Glyphs(`BT /T ${size} Tf 100 200 Td (a) Tj ET ${fill}`, { matrix: '1 0 0 1 0 0', ...font })).coreHidden,
+      );
+      expect(shown).toStrictEqual(['partly', 'partly']);
+    });
+
+    it('tells a font drawn in device pixels by the widest of its glyphs, for a glyph one pixel wide', () => {
+      const font: ReadonlyArray<TestObject> = [
+        {
+          number: 105,
+          body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 10 12]/FontMatrix[1 0 0 1 0 0]/CharProcs<</i 106 0 R>>/Encoding<</Differences[105/i 109/m]>>/FirstChar 105/LastChar 109/Widths[1 0 0 0 -10]>>',
+        },
+        { number: 106, body: streamBody('', '1 0 d0 0 0 1 12 re f') },
+      ];
+      // At 0.72 Tf from (100, 200) the glyph rises to 208.64, and the fill leaves its lowest two pixels.
+      const shown = glyphs('BT /T 0.72 Tf 100 200 Td (i) Tj ET 0 201.44 600 20 re f', font, '/Font<</T 105 0 R>>');
+      expect(one(shown).coreHidden).toBe('partly');
+    });
+
+    it('measures a Type 3 glyph drawn in device pixels without any box by the em box of the widest glyph', () => {
+      // The font's width of 10 pixels stands for its em, so that at 0.72 Tf the box spans 0.864 below the baseline at 200 to 6.336 above it.
+      const shown = ['0 0 600 206.3 re W n', '0 0 600 203 re W n', '0 0 600 199.1 re W n'].map(
+        clip =>
+          one(type3Glyphs(`${clip} BT /T 0.72 Tf 100 200 Td (a) Tj ET`, { matrix: '1 0 0 1 0 0', width: 10, procedure: '10 0 d0 0 0 10 12 re f' })).coreHidden,
+      );
+      expect(shown).toStrictEqual(['none', 'partly', 'entirely']);
+    });
+
+    it('measures a Type 3 glyph by what its font matrix makes of it, not by its glyph units', () => {
       // An identity FontMatrix at 0.002 Tf draws a glyph 0.002 points square; a FontMatrix of 0.0001 at 4 Tf draws a 10000-unit glyph 4 points square.
       const unit = type3Glyphs('BT /T 0.002 Tf 100 200 Td (a) Tj ET', { matrix: '1 0 0 1 0 0', procedure: '1 0 0 0 1 1 d1 0 0 1 1 re f' });
       const fine = type3Glyphs('BT /T 4 Tf 100 200 Td (a) Tj ET', {
@@ -1407,6 +1538,91 @@ describe('text extraction', () => {
       ]).toStrictEqual([['none'], ['none'], ['partly'], ['partly'], ['partly']]);
     });
 
+    // The A at 10 points from (100, 200) has its core box at 100–106 by 198.8–208.
+    it.each<[string, TestPage, PageGlyph['coreHidden']]>([
+      ['0.1 em into it from the left', { entries: '/CropBox[101 0 600 800]' }, 'none'],
+      ['0.11 em into it from the left', { entries: '/CropBox[101.1 0 600 800]' }, 'partly'],
+      ['0.099 em into it from the 0.7 em its capitals rise', { entries: '/CropBox[0 0 600 206.01]' }, 'none'],
+      ['0.101 em into it from the height its capitals rise to', { entries: '/CropBox[0 0 600 205.99]' }, 'partly'],
+      ['0.1 em into it from the baseline', { entries: '/CropBox[0 201 600 800]' }, 'none'],
+      ['0.11 em into it from the baseline', { entries: '/CropBox[0 201.1 600 800]' }, 'partly'],
+      ['so that only the space below its baseline shows', { entries: '/CropBox[0 0 600 200]' }, 'entirely'],
+      ['above its capital height, so that a tall one could still show', { entries: '/CropBox[0 206 600 800]' }, 'partly'],
+      ['so that 0.11 em of it shows', { entries: '/CropBox[0 0 101.1 800]' }, 'partly'],
+      ['so that 0.1 em of it shows', { entries: '/CropBox[0 0 101 800]' }, 'entirely'],
+      ['off it', { entries: '/CropBox[0 0 100 800]' }, 'entirely'],
+      ['through it by the MediaBox alone', { mediaBox: '0 0 103 800' }, 'partly'],
+      ['through it by the MediaBox a CropBox is larger than', { mediaBox: '0 0 103 800', entries: '/CropBox[0 0 600 800]' }, 'partly'],
+      ['where a clip hides the rest', { content: '104 0 600 800 re W n', entries: '/CropBox[0 0 103 800]' }, 'entirely'],
+    ])('measures what the edge of the page hides of a glyph, cutting %s', (_, page, expected) => {
+      const { glyphs: shown } = extract({ ...page, content: `${String(page.content ?? '')} BT /F1 10 Tf 100 200 Td (A) Tj ET`, resources: FONT_RESOURCES });
+      expect(one(shown).coreHidden).toBe(expected);
+    });
+
+    // A page smaller than the quarter of a large glyph's box that lies between two points of the grid. The A's core box is 0.6 em wide and spans −0.12 to 0.8 em.
+    it.each<[string, TestPage, PageGlyph['coreHidden']]>([
+      ['a business card in it', { content: 'BT /F1 1000 Tf -271 10 Td (A) Tj ET', mediaBox: '0 0 255 155' }, 'partly'],
+      ['a page within its box', { content: 'BT /F1 1000 Tf (A) Tj ET', entries: '/CropBox[200 300 240 340]' }, 'partly'],
+      ['a page beside its box', { content: 'BT /F1 1000 Tf -600 0 Td (A) Tj ET', mediaBox: '0 0 40 40' }, 'entirely'],
+      ['a page in its box, turned 45 degrees', { content: 'BT /F1 1 Tf 700 700 -700 700 300 -200 Tm (A) Tj ET', mediaBox: '180 100 220 140' }, 'partly'],
+      [
+        'a page beside its box and within the bounds of it, turned 45 degrees',
+        { content: 'BT /F1 1 Tf 700 700 -700 700 300 -200 Tm (A) Tj ET', mediaBox: '600 -200 640 -160' },
+        'entirely',
+      ],
+      ['a page a later fill hides', { content: 'BT /F1 1000 Tf (A) Tj ET 1 g 200 300 40 40 re f', entries: '/CropBox[200 300 240 340]' }, 'entirely'],
+      ['a page outside its clip', { content: '0 0 190 800 re W n BT /F1 1000 Tf (A) Tj ET', entries: '/CropBox[200 300 240 340]' }, 'entirely'],
+    ])('tells whether a glyph larger than the page shows on it: %s', (_, page, expected) => {
+      expect(one(extract({ ...page, resources: FONT_RESOURCES }).glyphs).coreHidden).toBe(expected);
+    });
+
+    // Helvetica gives no ink box and no CapHeight; at 10 points its letters rise to 7.2 and its p goes down to −2.1.
+    it.each<[string, string, string, ReadonlyArray<PageGlyph['coreHidden']>]>([
+      ['capitals, cropped to their ink', 'AH', '0 0 600 7.2', ['none', 'none']],
+      ['capitals under a clip as large as the page', 'AH', '0 0 600 7.2', ['none', 'none']],
+      ['capitals cut across the middle', 'AH', '0 0 600 4', ['partly', 'partly']],
+      ['small letters cropped to their ink', 'nox', '0 0 600 5.3', ['none', 'none', 'none']],
+      ['letters that go below the baseline, cropped to their ink', 'Hp', '0 -2.1 600 7.2', ['none', 'none']],
+      ['a letter that goes below the baseline, cut there', 'Hp', '0 0 600 7.2', ['none', 'partly']],
+      ['a character not known to stand on the baseline', String.raw`H\265`, '0 0 600 7.2', ['none', 'partly']],
+    ])('judges ink the font gives no box for by its character at the edge of the page: %s', (label, text, box, expected) => {
+      const clip = label.includes('clip') ? '0 0 600 7.2 re W n ' : '';
+      const shown = extract({
+        content: `${clip}BT /T 10 Tf (${text}) Tj ET`,
+        resources: '/Font<</T<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>>>',
+        mediaBox: box,
+      }).glyphs;
+      expect(shown.map(glyph => glyph.coreHidden)).toStrictEqual(expected);
+    });
+
+    // At 10 points an edge at 4.51 lies 0.099 em under the top of capitals 0.55 em high and 0.109 em under that of capitals 0.56 em high; without a CapHeight they are taken to be 0.65 em high.
+    it.each([
+      ['550', ['none', 'none', 'none']],
+      ['560', ['partly', 'none', 'none']],
+      ['0', ['partly', 'partly', 'none']],
+    ])('takes the height of a capital at the edge of the page from its font, unless that is too low to be true: a CapHeight of %s', (height, expected) => {
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 105, body: '<</Type/Font/Subtype/Type1/BaseFont/Low/FirstChar 65/LastChar 65/Widths[600]/FontDescriptor 112 0 R>>' },
+        {
+          number: 112,
+          body: `<</Type/FontDescriptor/FontName/Low/Flags 32/FontBBox[0 -300 1000 900]/ItalicAngle 0/Ascent 900/Descent -300/CapHeight ${height}/StemV 80>>`,
+        },
+      ];
+      const hidden = ['4.51', '5.49', '5.51'].map(
+        edge => one(extract({ content: 'BT /T 10 Tf (A) Tj ET', resources: '/Font<</T 105 0 R>>', mediaBox: `0 0 600 ${edge}` }, objects).glyphs).coreHidden,
+      );
+      expect(hidden).toStrictEqual(expected);
+    });
+
+    it('does not test a glyph of a tiling pattern’s cell against the edge of the page, since its place is unknown', () => {
+      const cell = streamBody(
+        `/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 2000 800]/XStep 600/YStep 800/Resources<<${FONT_RESOURCES}>>`,
+        'BT /F1 10 Tf 700 200 Td (A) Tj ET',
+      );
+      const shown = glyphs('/Pattern cs /P scn 0 0 600 800 re f', [{ number: 120, body: cell }], '/Pattern<</P 120 0 R>>');
+      expect(shown.map(glyph => [glyph.source.kind, glyph.coreHidden])).toStrictEqual([['pattern', 'none']]);
+    });
+
     it('measures the core box of a Type 3 glyph in text space under a y-flipped font matrix', () => {
       // Chromium's FontMatrix [.001 0 0 -.001 0 0] under a y-flipped text matrix and CTM puts the baseline at 700 and the core box at 698.8–708.8.
       const font = { matrix: '.001 0 0 -.001 0 0', bbox: '100 120 900 -880', procedure: '1000 0 100 -880 900 120 d1 100 -880 800 1000 re f' };
@@ -1475,7 +1691,7 @@ describe('text extraction', () => {
     });
 
     it('still finds a later fill over an ordinary glyph when two Type 3 glyphs have ink 2e308 points apart', () => {
-      // Each Type 3 FontMatrix moves its glyph's d1 box 1e308 units sideways, so the ink boxes lie near −1e308 and 1e308 while their advance boxes stay at (100, 600); the span between them overflows to Infinity.
+      // Each Type 3 FontMatrix moves its glyph's d1 box 1e308 units sideways, so the ink boxes lie near −1e308 and 1e308, outside the page, while their advance boxes stay at (100, 600); the span between them overflows to Infinity.
       const far = `${'1'.padEnd(309, '0')}.0`;
       // The A at 10 points from (100, 200) spans 100–106 by 198–208; one fill covers it and the other lies beside it.
       const states = ['90 190 40 30 re f', '120 190 40 30 re f'].map(fill =>
@@ -1487,13 +1703,13 @@ describe('text extraction', () => {
       );
       expect(states).toStrictEqual([
         [
-          [false, 'none'],
-          [false, 'none'],
+          [false, 'entirely'],
+          [false, 'entirely'],
           [true, 'entirely'],
         ],
         [
-          [false, 'none'],
-          [false, 'none'],
+          [false, 'entirely'],
+          [false, 'entirely'],
           [false, 'none'],
         ],
       ]);

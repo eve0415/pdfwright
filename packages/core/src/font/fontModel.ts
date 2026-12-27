@@ -45,6 +45,8 @@ export interface Type3Parts {
   readonly chromium: boolean;
   /** The font dictionary's FontBBox in glyph space, normalised (ISO 32000-1:2008, 7.9.5); undefined when absent or all zero, which Table 112 says gives no size. */
   readonly fontBBox: Rectangle | undefined;
+  /** The largest horizontal displacement the font's Widths give a code, in text space and without its sign; 0 when they give none. */
+  readonly widest: number;
 }
 
 /** The vertical extent of the font's glyphs in glyph space, for advance boxes; `estimated` when neither the descriptor nor the font's bounding box gives one. Like any glyph-space value, it is mapped to text space by the font's `glyphMatrix` before it is combined with a text-space width. */
@@ -149,6 +151,8 @@ export interface FontModel {
   /** Glyph space to text space: FontMatrix for a Type 3 font (9.2.4), [0.001 0 0 0.001 0 0] for every other font. */
   readonly glyphMatrix: Matrix;
   readonly verticalExtent: VerticalExtent;
+  /** The font descriptor's CapHeight in glyph space (ISO 32000-1:2008, Table 122), whatever its value; undefined when there is none. */
+  readonly capHeight: number | undefined;
   readonly toUnicode: 'present' | 'absent' | 'unreadable';
   readonly encoding: FontEncodingSummary;
   /** What selecting a glyph of a font program reads of the Encoding entry of a simple or Type 3 font; undefined for a Type 0 font and for a font that is not a dictionary. */

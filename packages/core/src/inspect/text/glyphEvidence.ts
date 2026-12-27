@@ -1,5 +1,7 @@
 import type { TrueTypeCmap } from '../../font/trueType/cmapTable.ts';
 
+import { foldText } from './folds.ts';
+
 /** The Unicode `cmap` subtable of a font's embedded TrueType program: the glyph index it maps a code point to, whether it maps some code point to a glyph index, and for a variation sequence its format 14 entry (the OpenType specification's `cmap` chapter). */
 export type EmbeddedCmap = Pick<TrueTypeCmap, 'glyph' | 'mapsGlyph' | 'variant'>;
 
@@ -34,3 +36,29 @@ export const cmapEvidence = (cmap: EmbeddedCmap, drawn: number, text: string): C
 /** Whether the cmap's format 14 subtable maps a base character with a variation selector to the glyph drawn. */
 export const variantConfirmed = (cmap: EmbeddedCmap, drawn: number, [base, selector]: readonly [number, number]): boolean =>
   variantGlyph(cmap, base, selector) === drawn;
+
+// The glyph names the Adobe Glyph List has given two characters: the character its current version gives each name, by the other one. A font may name either character's glyph so, and its ToUnicode may give either.
+const SECOND_CHARACTERS: ReadonlyMap<string, string> = new Map([
+  ['\u0394', '\u2206'], // Delta
+  ['\u03A9', '\u2126'], // Omega
+  ['\u021A', '\u0162'], // Tcommaaccent
+  ['\u2215', '\u2044'], // fraction
+  ['\u00AD', '-'], // hyphen
+  ['\u02C9', '\u00AF'], // macron
+  ['\u03BC', '\u00B5'], // mu
+  ['\u2219', '\u00B7'], // periodcentered
+  ['\u00A0', ' '], // space
+  ['\u021B', '\u0163'], // tcommaaccent
+]);
+
+// A text with each ligature as its letters, each character as the Adobe Glyph List names it and ignored white space left out.
+const named = (text: string, whitespace: 'ignore' | 'exact'): string => {
+  const characters = Array.from(foldText(text, ['ligatures']).text, character => SECOND_CHARACTERS.get(character) ?? character).join('');
+  return whitespace === 'ignore' ? characters.replaceAll(/\p{White_Space}/gu, '') : characters;
+};
+
+/**
+ * Whether a glyph's ToUnicode text can be the text its glyph name stands for: the same, but for a ligature written as its letters, the two characters one name of the Adobe Glyph List stands for, as WinAnsiEncoding names the codes of a no-break space `space` and of a soft hyphen `hyphen` (ISO 32000-1:2008, D.2, footnotes 5 and 6), and white space where it is ignored.
+ */
+export const namesText = (toUnicode: string, encodingText: string, whitespace: 'ignore' | 'exact'): boolean =>
+  toUnicode === encodingText || named(toUnicode, whitespace) === named(encodingText, whitespace);

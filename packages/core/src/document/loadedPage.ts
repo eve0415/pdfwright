@@ -303,7 +303,8 @@ const productionBoxOf = (resolver: ObjectResolver, entry: PageEntry, name: 'Blee
     : { rect: [...cropBox.rect], explicit: false };
 };
 
-const userUnitOf = (resolver: ObjectResolver, entry: PageEntry): number => {
+/** The page's UserUnit, 1 where it has none. */
+export const userUnitOf = (resolver: ObjectResolver, entry: PageEntry): number => {
   const unit = nodeEntries(resolver, entry.reference).get(USER_UNIT);
   // Table 30, UserUnit: "(Optional; PDF 1.6) ... Default value: 1.0".
   return present(resolver, unit) ? numberValue(resolver.deref(unit), `the UserUnit of page ${referenceLabel(entry.reference)}`) : 1;

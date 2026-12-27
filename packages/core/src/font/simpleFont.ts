@@ -216,9 +216,9 @@ export const simpleGlyphNames = ({ source, font, subtype, descriptor }: SimpleFo
   return { names, encoding: selected, differences, glyphIndexNames, kept, problems };
 };
 
-/** A simple font's width for each code in glyph space, undefined for a code whose width is unknown, the number of Widths entries it keeps, and the damage found reading them; the whole is undefined when the font gives no widths. */
+/** A simple font's width for each code in glyph space, undefined for a code whose width is unknown, the number of Widths entries it keeps, the largest of them without its sign, 0 for none, and the damage found reading them; the whole is undefined when the font gives no widths. */
 export type SimpleWidths =
-  | { readonly width: (code: number) => number | undefined; readonly entries: number; readonly problems: ReadonlyArray<string> }
+  | { readonly width: (code: number) => number | undefined; readonly entries: number; readonly widest: number; readonly problems: ReadonlyArray<string> }
   | undefined;
 
 /**
@@ -256,6 +256,7 @@ export const simpleWidths = ({ source, font, subtype, descriptor }: SimpleFontIn
   return {
     width: code => (code >= first && code <= last ? (kept[code - first - start] ?? standard?.(code) ?? outside) : outside),
     entries: kept.length,
+    widest: kept.reduce<number>((most, width) => Math.max(most, Math.abs(width ?? 0)), 0),
     problems,
   };
 };

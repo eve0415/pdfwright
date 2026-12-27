@@ -137,5 +137,9 @@
  * They include `walkPaints` under a `maxHeldBytes` that holds one of two object streams, which the check of how objects are written decodes again for each object it reads from them in turn.
  * They include `listFonts` of six fonts of two subset tags that each name both of two font files, each file charged its stored length once, and `listFonts` under a `maxHeldBytes` that holds one of a page's fonts and not two, each charged its count as it is dropped for the next.
  * They include the first `embedFont` in a loaded document and `placePage` of tagged fonts into it, over three Type 0 fonts whose names alone are read for the subset tags they hold, not the CMaps they share.
+ * They include `extractText` of two marked-content sequences that name one ActualText string, which charges its bytes once, and of the same page with no parsed-object cache, which reads the MCIDs of the open sequences once for the glyphs shown in them and charges the string again as it is parsed again.
+ * They include `extractText` with no parsed-object cache of a page with text too small to see at a UserUnit of 1, for which it reads the page's UserUnit.
+ * They include `extractText` of a page with a glyph the edge of the page cuts and one past it under a triangular clip, whose points past the edge are not tested against the clip.
+ * They include `extractText` of a page with a font whose descriptor gives its CapHeight as a reference, which is read with the font.
  */
-export const CHARGE_REVISION: number = 114;
+export const CHARGE_REVISION: number = 115;

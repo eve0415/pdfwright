@@ -10,8 +10,9 @@
  * `attachedCompatibility17` attaches the native copy of that artwork with `attachIllustratorData` to a page core drew, saved in full.
  * `registration` paints a fill at 0.3 and a stroke at 1 in registration under a localized name, beside a spot fill and a raster that tints a process swatch.
  * `matrixRasters` places CMYK rasters by matrices upright, mirrored each way, turned a quarter each way, turned 30 degrees and skewed, and a spot raster turned 30 degrees.
+ * `curveBounds` fills one curve whose least y, between its ends, bounds the artwork, so that the bounds depend on how the cubic is rounded there.
  *
  * `linearGradient` attaches a diagonal gradient over a curved outline.
  * Raise this revision whenever identical input and options produce different bytes, including when correcting the output.
  */
-export const OUTPUT_REVISION: number = 10;
+export const OUTPUT_REVISION: number = 11;

@@ -14,6 +14,7 @@ import type { WrittenForm } from '../../font/writtenForm.ts';
 import type { PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { EmbeddedCmap } from './glyphEvidence.ts';
 import type { GlyphGeometry } from './glyphGeometry.ts';
+import type { GlyphBoxes, PageBox } from './pageEdge.ts';
 import type { ActualTextSpan } from './textUnits.ts';
 
 import { Clip, KeptClips } from '../../content/clip.ts';
@@ -24,7 +25,7 @@ import { CLIP_PATHS_HELD, INSPECTION_KEPT_CONTENT_LIMITS, FILLING_MODES, STROKIN
 import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
 import { holdDocument, nestHeld } from '../../document/documentHeld.ts';
 import { heldBytesCap, internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
-import { createInheritedCache, effectiveBoxes } from '../../document/loadedPage.ts';
+import { createInheritedCache, effectiveBoxes, userUnitOf } from '../../document/loadedPage.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
@@ -40,6 +41,7 @@ import { PROCESS_NAMES } from '../colorants/colorSpaceColorants.ts';
 
 import { CoverIndex, quadBounds } from './coverIndex.ts';
 import { glyphGeometry } from './glyphGeometry.ts';
+import { boxHolds, edgeBoxes, partInBox, reachesInto, somePoint, visibleBox } from './pageEdge.ts';
 import { ActualTextSpans } from './textUnits.ts';
 
 const MCID = pdfName('MCID').bytes;
@@ -113,7 +115,8 @@ export interface PageGlyph {
   /** Tr, 0 to 7 (ISO 32000-1:2008, 9.3.6, Table 106). */
   readonly renderMode: number;
   /**
-   * False for text that optional content hides under the document's default configuration (ISO 32000-1:2008, 8.11), with each listed group's own PrintState applied in `print` mode or with the groups an `OptionalContentSelection` names on and every other off, and for a Type 3 glyph whose procedure paints only where optional content hides it; for render modes 3 and 7 (for a Type 3 font only 3), text whose render mode paints only at alpha 0 (for a d1 Type 3 glyph the fill alpha, for any other every paint its description makes), text inside a soft mask's transparency group, a degenerate rendering matrix, and an empty Type 3 glyph.
+   * False for text that optional content hides under the document's default configuration (ISO 32000-1:2008, 8.11), with each listed group's own PrintState applied in `print` mode or with the groups an `OptionalContentSelection` names on and every other off, and for a Type 3 glyph whose procedure paints only where optional content hides it; for render modes 3 and 7 (for a Type 3 font only 3), text whose render mode paints only at alpha 0 (for a d1 Type 3 glyph the fill alpha, for any other every paint its description makes), text inside a soft mask's transparency group, text too small to see, and an empty Type 3 glyph.
+   * Text is too small to see, `degenerate`, when its em square is under half a point across on paper in its thinnest direction, `UserUnit` included, and, for a Type 3 font, whose glyphs can be many ems large, so is a square as wide as the longer side of the glyph's d1 box and of the FontBBox.
    * Text painted under a soft mask stays visible, with `softMasked` set.
    */
   readonly visible: boolean;
@@ -127,9 +130,12 @@ export interface PageGlyph {
   /** Whether later opaque fills of rectangles with sides parallel to the page axes cover the advance box where the clip shows it, tested at a 5 × 5 grid of points. Fills of other shapes, images and shadings are not considered, nor are overprinting fills that can leave the glyph on its plate (ISO 32000-1:2008, 8.6.7): in a Separation or DeviceN space, in a space of four components in overprint mode 1 unless every component is above 0, or over a glyph in a Pattern space, in a Separation or DeviceN space that names a colorant other than Cyan, Magenta, Yellow, Black and None, or in a Type 3 font. */
   readonly covered: boolean;
   /**
-   * How much of the glyph's ink box the clip or later opaque rectangle fills hide, tested at a 5 × 5 grid of points: `entirely`; `partly` when they cut more than CORE_BOX_TOLERANCE (0.1 em) into it from some side; otherwise `none`, as also where the clip's shape is unknown.
+   * How much of the glyph's ink box the clip, later opaque rectangle fills or the edge of the page hide, the clip and the fills tested at a 5 × 5 grid of points over the part of it on the page: `entirely`; `partly` when they cut more than CORE_BOX_TOLERANCE (0.1 em) into it from some side; otherwise `none`, as also where the clip's shape is unknown.
+   * The edge of the page is the CropBox reduced to the MediaBox (ISO 32000-1:2008, 14.11.2.1); a glyph that reaches no more than CORE_BOX_TOLERANCE into it is hidden `entirely`, and a glyph in a tiling pattern's cell, whose place is unknown, is not tested against it.
    * The ink box is the bounding box of an embedded TrueType glyph or the d1 box of a Type 3 glyph, so that a cut through the blank part of a glyph's em, such as the space beside a punctuation mark, does not count.
    * Where the font gives no ink box (other font programs, d0 glyphs, glyphs without outlines, damaged programs), the core box stands in: the advance box limited, in horizontal writing, to the ideographic em box from 0.12 em below the baseline to 0.88 em above it, and in vertical writing to one em across the column centred on the glyph. An ascent above the em box and a Latin descender below 0.12 em lie outside it.
+   * The edge of the page is measured against less of a horizontal core box where the glyph's text is a Latin letter, a digit or common punctuation, so that a page cropped to its text does not cut it: from the baseline up, unless the character descends in most typefaces, and to the height of the font's capitals, its CapHeight or 0.65 em where it gives none over 0.3 em, or 0.7 of that for a small letter without an ascender. Other text keeps the whole core box, so that a page cropped to it can report a cut where only blank space is cut off.
+   * In a Type 3 font drawn in device pixels, whose glyphs are more than two units of text space wide, or whose em square is too small to see, the box is the glyph's whole d1 box or FontBBox extent, and the tolerance 0.1 units of text space.
    */
   readonly coreHidden: 'none' | 'partly' | 'entirely';
   /** How the advance box lies against the clipping path it was painted under; `unknown` past the clip's limit of 10,000 vertices, under a clip made from glyph outlines (render modes 4 to 7), which are not read, and in a tiling pattern's cell, whose placement depends on where the pattern is painted. */
@@ -198,7 +204,7 @@ export interface ExtractTextOptions {
   readonly maxProcessedBytes?: number;
   /**
    * The most bytes the call may hold at once as its holders count them, a non-negative safe integer, capped by the document's own `LoadOptions.maxHeldBytes`; absent, the default, also when `null`, the document's cap alone bounds the call, and without one nothing does. A call made while another bounded call on the document runs, such as from a `cmapProvider`, also counts what it holds of its own in the enclosing call's bound, which bounds it even without a bound of its own, and what the document holds is counted once, in the outermost call (CWE-770).
-   * It counts each glyph record the call returns before it is kept (ISO 32000-1:2008, 9.4.3), at 608 bytes beside a byte for each byte of its `code`, two for each UTF-16 code unit of its `text`, `toUnicode` and `encodingText` and 120 for each marked-content sequence it lists, and 336 bytes a glyph more for its boxes and 48 for each show of text in a spot colour or a Type 3 font, kept until the call ends; 768 bytes for each clipping path a glyph or fill was painted under, kept as long, with 32 for each edge of its flattened path, or 640 and 72 an edge for a path of 16 edges or more; 152 bytes for each opaque rectangle fill kept to test the glyphs against, and what the index of the fills that reach a glyph adds; 136 bytes for each glyph of a Type 3 font waiting for its procedure; the fonts the content interpreter's font cache keeps, at 1.15 times what they count, their W and W2 lookups, a CIDToGIDMap stream as it is decoded, each buffer before it is allocated, until the font cache takes the count of its font, and each embedded TrueType program it decodes for the call, taken as it decodes, each buffer its filters write before it is allocated, and kept at its decoded length unless it is a view of a file held in memory; the operands, shown strings, optional content readings, kept content, clipping paths and dropped fonts the content interpreter holds; and what the document holds during the call, as `renderPage`'s `maxHeldBytes` counts it. The figures are deterministic, not the heap: measured on Node 26, the returned records hold about 540 to 604 bytes a glyph, and the call holds at its peak about 930 bytes a glyph and 150 a fill.
+   * It counts each glyph record the call returns before it is kept (ISO 32000-1:2008, 9.4.3), at 608 bytes beside a byte for each byte of its `code`, two for each UTF-16 code unit of its `text`, `toUnicode` and `encodingText`, 120 for each marked-content sequence of each list of open sequences, which consecutive glyphs shown in the same sequences share, each ActualText span at 256 bytes beside 20 for each glyph it lists and two for each UTF-16 code unit of its text, which the spans that name one string share, and 336 bytes a glyph more for its boxes and 48 for each show of text in a spot colour or a Type 3 font, kept until the call ends; 768 bytes for each clipping path a glyph or fill was painted under, kept as long, with 32 for each edge of its flattened path, or 640 and 72 an edge for a path of 16 edges or more; 152 bytes for each opaque rectangle fill kept to test the glyphs against, and what the index of the fills that reach a glyph adds; 136 bytes for each glyph of a Type 3 font waiting for its procedure; the fonts the content interpreter's font cache keeps, at 1.15 times what they count, their W and W2 lookups, a CIDToGIDMap stream as it is decoded, each buffer before it is allocated, until the font cache takes the count of its font, and each embedded TrueType program it decodes for the call, taken as it decodes, each buffer its filters write before it is allocated, and kept at its decoded length unless it is a view of a file held in memory; the operands, shown strings, optional content readings, kept content, clipping paths and dropped fonts the content interpreter holds; and what the document holds during the call, as `renderPage`'s `maxHeldBytes` counts it. The figures are deterministic, not the heap: measured on Node 26, the returned records hold about 540 to 604 bytes a glyph, and the call holds at its peak about 930 bytes a glyph and 150 a fill.
    * When a reservation does not fit, the document's caches first drop what they keep, least recently used first, to be read and charged again when next needed; a reservation that still does not fit ends the call with ResourceLimitError `max-held-bytes`, whose detail names the holder, which every tolerant reader lets through (`mustPropagate`).
    */
   readonly maxHeldBytes?: number;
@@ -215,11 +221,11 @@ const MAX_GLYPHS = 1_000_000;
 
 /**
  * What a glyph's record is counted at under a held-bytes ledger with a bound, beside the bytes of its code and two bytes for each UTF-16 code unit of its texts: 608, above the 603.8 bytes a glyph, at most, that 50,000 to 400,000 glyphs of Helvetica, each shown by a Tj of its own, kept in the returned records on Node 26, measured as heap used plus ArrayBuffers after a forced collection, their code and texts included, which the font's store of glyphs shares between records.
- * A glyph of its own Tj is the most a record holds, since the source and the list of marked-content sequences each text-show event makes are its alone; 100 glyphs a TJ kept 541 bytes a glyph.
+ * A glyph of its own Tj is the most a record holds, since the source each text-show event makes is its alone; 100 glyphs a TJ kept 541 bytes a glyph.
  */
 const GLYPH_RECORD_HELD_BYTES = 608;
 
-/** What each marked-content sequence a glyph's record lists is counted at beside it: 120, above the 117.9 bytes a glyph more, at most, that the same glyphs held at the in-call peak each in a sequence of its own with an MCID. */
+/** What each marked-content sequence of a list of open sequences is counted at, once for the list, which every glyph shown while the same sequences are open shares: 120, above the 117.9 bytes a glyph more, at most, that the same glyphs held at the in-call peak each in a sequence of its own with an MCID. */
 const MARKED_CONTENT_HELD_BYTES = 120;
 
 /** What the collector keeps for each glyph beside its record until the call ends, its event sequence, clip and two quads of its core box, is counted at: 336, above the 331 bytes a glyph, at most, the glyphs measured for GLYPH_RECORD_HELD_BYTES held beside their records at the in-call peak, under a clip, as the fills are tested against them. */
@@ -242,9 +248,9 @@ interface CollectorHeld {
   readonly pending: HeldCount;
 }
 
-// What a glyph's record counts: GLYPH_RECORD_HELD_BYTES, a byte for each byte of its code, two for each UTF-16 code unit of each of its texts, and MARKED_CONTENT_HELD_BYTES for each marked-content sequence it lists.
-const recordHeldBytes = (code: Uint8Array, texts: ReadonlyArray<string | null>, markedContent: number): number => {
-  let bytes = GLYPH_RECORD_HELD_BYTES + code.length + markedContent * MARKED_CONTENT_HELD_BYTES;
+// What a glyph's record counts: GLYPH_RECORD_HELD_BYTES, a byte for each byte of its code and two for each UTF-16 code unit of each of its texts.
+const recordHeldBytes = (code: Uint8Array, texts: ReadonlyArray<string | null>): number => {
+  let bytes = GLYPH_RECORD_HELD_BYTES + code.length;
   for (const text of texts) {
     bytes += 2 * (text?.length ?? 0);
   }
@@ -269,6 +275,9 @@ const sourceOf = (sources: ReadonlyArray<ContentSource>, inPattern: boolean): Gl
   }
   return { kind: 'page' };
 };
+
+/** Whether a tiling pattern's cell shows the glyph, directly or in a form the cell draws: the cell is replicated over the area painted (ISO 32000-1:2008, 8.7.3.1), so the glyph's place says nothing about where it prints. */
+export const inPatternCell = ({ source }: PageGlyph): boolean => source.kind === 'pattern' || (source.kind === 'form' && source.inPattern);
 
 // An MCID that cannot be read is reported as absent: the glyph is still shown.
 const mcidOf = (document: DocumentInternals, properties: MarkedContent['properties']): number | undefined => {
@@ -394,14 +403,14 @@ const coveredBy = (covers: CoverIndex, quad: Quad, { clip, spot }: PaintedGlyph)
   return shown > 0;
 };
 
-// Whether some sampled point of the quad is hidden, when `hidden` is true, or shown, when it is false: a point outside the clip or under a fill is hidden. The points are tested in order up to the first that answers.
-const someSample = (covers: CoverIndex, { clip, spot }: PaintedGlyph, quad: Quad, hidden: boolean): boolean => {
+// Whether some sampled point of the quad is hidden, when `hidden` is true, or shown, when it is false, by `hides`. The points are tested in order up to the first that answers.
+const someSample = (quad: Quad, hides: (x: number, y: number) => boolean, hidden: boolean): boolean => {
   const [x0, y0, x1, y1, x2, y2, x3, y3] = quad;
   for (let row = 0; row < COVER_SAMPLES; row++) {
     for (let column = 0; column < COVER_SAMPLES; column++) {
       const x = sampleCoordinate(x0, x1, x2, x3, column, row);
       const y = sampleCoordinate(y0, y1, y2, y3, column, row);
-      if ((clip.classifyPoint(x, y) === 'outside' || covers.hides(x, y, spot)) === hidden) {
+      if (hides(x, y) === hidden) {
         return true;
       }
     }
@@ -409,13 +418,29 @@ const someSample = (covers: CoverIndex, { clip, spot }: PaintedGlyph, quad: Quad
   return false;
 };
 
-// How much of a quad the clip or the fills added to the index hide, at the same grid of points as covers are tested.
+// What a glyph's boxes are tested against beside its clip: the fills added to the index, and the page's visible box where it cuts the core box, undefined where it does not.
+interface Hiders extends PaintedGlyph {
+  readonly covers: CoverIndex;
+  readonly box: PageBox | undefined;
+}
+
+// How much of a glyph the clip, the fills or the edge of the page hide, the first two at the same grid of points as covers are tested.
 // The core box is entirely hidden when every point is; partly when a point of the box inset by CORE_BOX_TOLERANCE is, so that a cut must reach that deep from some side.
-const hiddenPart = (covers: CoverIndex, [core, inner]: readonly [Quad, Quad], glyph: PaintedGlyph): PageGlyph['coreHidden'] => {
-  if (!someSample(covers, glyph, core, false)) {
+// The edge of the page is not sampled, since a page can lie between the points of a large glyph: a glyph whose inset box does not reach into the page is entirely hidden, so that one set just past the edge does not count as showing, and the points are spread over the part of each box on the page.
+const hiddenPart = (glyph: PageGlyph, boxes: GlyphBoxes, { covers, clip, spot, box }: Hiders): PageGlyph['coreHidden'] => {
+  const { core, inner } = boxes;
+  const hides = (x: number, y: number): boolean => clip.classifyPoint(x, y) === 'outside' || covers.hides(x, y, spot);
+  if (box === undefined) {
+    if (!someSample(core, hides, false)) {
+      return 'entirely';
+    }
+    return someSample(inner, hides, true) ? 'partly' : 'none';
+  }
+  const { shown, whole } = edgeBoxes(boxes, glyph);
+  if (!reachesInto(shown, box) || !somePoint(partInBox(core, box), COVER_SAMPLES, (x, y) => !hides(x, y))) {
     return 'entirely';
   }
-  return someSample(covers, glyph, inner, true) ? 'partly' : 'none';
+  return !boxHolds(box, whole) || somePoint(partInBox(inner, box), COVER_SAMPLES, hides) ? 'partly' : 'none';
 };
 
 // The first contributing show's font supplies the evidence for its key.
@@ -586,6 +611,8 @@ class TextCollector {
   private comparedReads: WeakMap<ReadSet, ComparedReads> | undefined;
   private readonly tags = new Map<string, Uint8Array>();
   private readonly tagArrays = new WeakMap<Uint8Array, Uint8Array>();
+  // The open sequences the last recorded glyph was shown in, which the interpreter gives as one array until a sequence opens or ends, and the list its record and those after it share.
+  private marked: { readonly open: ReadonlyArray<MarkedContent>; readonly listed: ReadonlyArray<GlyphMarkedContent> } | undefined;
   // The interpreter's event sequence of each glyph's text-show event, so that only fills after it can cover it.
   readonly sequences: Array<number> = [];
   // The clip each glyph was painted under, so that only the part of its box the clip shows needs covering.
@@ -594,15 +621,18 @@ class TextCollector {
   private readonly spotShows = new Set<number>();
   /** Counts the clips the glyphs and the covers after them keep until the call ends. */
   readonly keptClips: KeptClips;
-  // Each glyph's core box, and that box inset by CORE_BOX_TOLERANCE.
-  private readonly cores: Array<readonly [Quad, Quad]> = [];
+  // Each glyph's core box, that box inset by CORE_BOX_TOLERANCE, and the font's CapHeight where the core box stands in for its ink.
+  private readonly cores: Array<GlyphBoxes> = [];
   // The latest text-show event's sequence, and for each of its glyphs in a Type 3 font the index of its PageGlyph and what decides its visibility, until its procedure has run.
   private type3: { sequence: number; glyphs: Array<{ index: number; state: GraphicsState; visibility: Visibility } | undefined> } | undefined;
   readonly spans: ActualTextSpans;
   // False once a glyph is left out because its geometry is not finite or the paint replicating its tiling cell is under a matrix that is not, or reported without an alpha that is not.
   complete = true;
   private readonly document: DocumentInternals;
+  private readonly pageIndex: number;
   private readonly maxGlyphs: number;
+  // The page's UserUnit, once a glyph's size has asked for it.
+  private userUnit: number | undefined;
   private readonly changedBetween: ObjectEditHistory;
   private readonly warnings: PageWarnings;
   private readonly held: CollectorHeld | undefined;
@@ -611,19 +641,27 @@ class TextCollector {
   private heldBoxes = 0;
   private heldPending = 0;
 
-  constructor(document: DocumentInternals, maxGlyphs: number, changedBetween: ObjectEditHistory, warnings: PageWarnings, held?: CollectorHeld) {
+  constructor(
+    document: DocumentInternals,
+    { pageIndex, maxGlyphs }: { pageIndex: number; maxGlyphs: number },
+    changedBetween: ObjectEditHistory,
+    warnings: PageWarnings,
+    held?: CollectorHeld,
+  ) {
     this.document = document;
+    this.pageIndex = pageIndex;
     this.maxGlyphs = maxGlyphs;
     this.changedBetween = changedBetween;
     this.warnings = warnings;
     this.held = held;
     this.keptClips = new KeptClips(held?.clips);
-    this.spans = new ActualTextSpans(document);
+    this.spans = new ActualTextSpans(document, held?.records);
   }
 
   /** Gives back what the collector took through its counts, when the call ends. */
   releaseHeld(): void {
     this.held?.records.release(this.heldRecords);
+    this.spans.releaseHeld();
     this.held?.boxes.release(this.heldBoxes);
     this.held?.pending.release(this.heldPending);
     this.keptClips.releaseHeld();
@@ -631,6 +669,22 @@ class TextCollector {
     this.heldBoxes = 0;
     this.heldPending = 0;
   }
+
+  // 7.7.3.3, Table 30. One that cannot be read is taken as 1, the default, and reported with the page boxes, which are read with it.
+  private readonly readUserUnit = (): number => {
+    if (this.userUnit === undefined) {
+      const page = this.document.pages[this.pageIndex];
+      try {
+        this.userUnit = page === undefined ? 1 : userUnitOf(this.document.objects, page);
+      } catch (error: unknown) {
+        if (!unreadable(error)) {
+          throw error;
+        }
+        this.userUnit = 1;
+      }
+    }
+    return this.userUnit;
+  };
 
   private tag(bytes: Uint8Array): Uint8Array {
     const known = this.tagArrays.get(bytes);
@@ -642,6 +696,20 @@ class TextCollector {
     this.tags.set(spelling, shared);
     this.tagArrays.set(bytes, shared);
     return shared;
+  }
+
+  // The list of a glyph's open sequences for its record, counted before it is made (CWE-770).
+  private listed(open: ReadonlyArray<MarkedContent>): ReadonlyArray<GlyphMarkedContent> {
+    if (this.marked?.open !== open) {
+      this.reserveRecords(open.length * MARKED_CONTENT_HELD_BYTES);
+      this.marked = { open, listed: open.map(({ tag, properties }) => ({ tag: this.tag(tag), mcid: mcidOf(this.document, properties) })) };
+    }
+    return this.marked.listed;
+  }
+
+  private reserveRecords(bytes: number): void {
+    this.held?.records.reserve(bytes);
+    this.heldRecords += bytes;
   }
 
   private compareFont(shown: ShownFont, font: FontModel): void {
@@ -716,7 +784,6 @@ class TextCollector {
     if (shown === undefined || (contributes && !shown.contributed)) {
       this.shownFonts.set(font.key, shownFont(this.shownMarks, font, contributes));
     }
-    const markedContent = event.markedContent.map(({ tag, properties }) => ({ tag: this.tag(tag), mcid: mcidOf(this.document, properties) }));
     const { unsplit } = event;
     // ISO 32000-1:2008, 8.7.3.1: "Painting with the pattern replicates the cell at fixed horizontal and vertical intervals to fill an area"; the area is not tracked, so where the cell's glyphs land is unknown.
     const inPattern = event.context.sources.some(({ kind }) => kind === 'tiling-pattern');
@@ -731,7 +798,7 @@ class TextCollector {
       place: { textMatrix: ArrayLike<number>; at: number; positionKnown: boolean },
       layers: Pick<PageGlyph, 'text' | 'reason' | 'toUnicode'>,
     ): void => {
-      const geometry = glyphGeometry(font, glyph, { state, textMatrix: place.textMatrix, at: place.at });
+      const geometry = glyphGeometry(font, glyph, { state, textMatrix: place.textMatrix, at: place.at, userUnit: this.readUserUnit });
       // Products of finite operands can overflow (ISO 32000-1:2008, 8.3.4, 9.4.4); a glyph with no finite place is left out, so that no NaN or infinity reaches the caller. A glyph in a tiling cell runs at the finite pattern matrix (8.7.3.1), but a cell replicated under a matrix that is not finite gives it no place either.
       if (event.unplaced || !finiteGeometry(geometry)) {
         this.warnings.add(
@@ -766,9 +833,7 @@ class TextCollector {
       const encodingText = glyph?.encodingText ?? null;
       if (this.held !== undefined) {
         // ISO 32000-1:2008, 9.4.3: each string a text-showing operator shows makes one record a glyph, kept for the call and returned, so the records are counted before each is kept (CWE-770, CWE-400).
-        const record = recordHeldBytes(code, [layers.text, layers.toUnicode, encodingText], markedContent.length);
-        this.held.records.reserve(record);
-        this.heldRecords += record;
+        this.reserveRecords(recordHeldBytes(code, [layers.text, layers.toUnicode, encodingText]));
         this.held.boxes.reserve(GLYPH_BOXES_HELD_BYTES);
         this.heldBoxes += GLYPH_BOXES_HELD_BYTES;
       }
@@ -780,7 +845,7 @@ class TextCollector {
       this.keptClips.keep(state.clip);
       this.sequences.push(event.sequence);
       this.clips.push(state.clip);
-      this.cores.push([geometry.core, geometry.coreInner]);
+      this.cores.push({ core: geometry.core, inner: geometry.coreInner, capHeight: geometry.capHeight });
       this.glyphs.push({
         index,
         code,
@@ -812,7 +877,7 @@ class TextCollector {
         positionKnown: place.positionKnown,
         extentEstimated: geometry.extentEstimated,
         source,
-        markedContent,
+        markedContent: this.listed(event.markedContent),
       });
     };
     const before = this.glyphs.length;
@@ -874,18 +939,18 @@ class TextCollector {
     for (const glyph of this.glyphs) {
       yield glyph.quad;
     }
-    for (const [core] of this.cores) {
+    for (const { core } of this.cores) {
       yield core;
     }
   }
 
   /**
-   * The glyphs, each marked covered when opaque rectangle fills after it cover its box, and with how much of its core box the clip and those fills hide; covers come in content order.
+   * The glyphs, each marked covered when opaque rectangle fills after it cover its box, and with how much of its core box the clip, those fills and the edge of the page's visible box hide; covers come in content order.
    * A glyph marked so is replaced in the collector's own array, so that no copy of the array or of a record is held beside it; what the index of fills adds is taken through `held` and given back once the glyphs are marked.
    */
-  markCoverage(covers: ReadonlyArray<CoverEvent>, held?: HeldCount): Array<PageGlyph> {
-    // Without clipping or covers, the glyphs keep their initial cover and core visibility fields.
-    if (covers.length === 0 && this.clips.every(clip => clip === Clip.NONE)) {
+  markCoverage(covers: ReadonlyArray<CoverEvent>, visible: PageBox | undefined, held?: HeldCount): Array<PageGlyph> {
+    // Without clipping or covers, and with every glyph within the page, the glyphs keep their initial cover and core visibility fields.
+    if (covers.length === 0 && this.clips.every(clip => clip === Clip.NONE) && this.glyphs.every((glyph, at) => this.cutBy(visible, glyph, at) === undefined)) {
       return this.glyphs;
     }
     // The grid spans the core boxes as well as the advance boxes, since a glyph's ink box, which hiddenPart samples, can reach past its advance box.
@@ -895,14 +960,20 @@ class TextCollector {
     }
     const index = new CoverIndex(bounds, this.glyphs.length, held);
     try {
-      this.markWith(index, covers);
+      this.markWith(index, covers, visible);
     } finally {
       index.releaseHeld();
     }
     return this.glyphs;
   }
 
-  private markWith(index: CoverIndex, covers: ReadonlyArray<CoverEvent>): void {
+  // The page's visible box where it cuts the core box of the glyph at an index; undefined where it does not, or where a tiling pattern's cell leaves the glyph's place unknown.
+  private cutBy(visible: PageBox | undefined, glyph: PageGlyph, at: number): PageBox | undefined {
+    const boxes = this.cores[at];
+    return visible === undefined || boxes === undefined || inPatternCell(glyph) || boxHolds(visible, boxes.core) ? undefined : visible;
+  }
+
+  private markWith(index: CoverIndex, covers: ReadonlyArray<CoverEvent>, visible: PageBox | undefined): void {
     const result = this.glyphs;
     let next = covers.length - 1;
     // From the last glyph back, adding each fill before the glyphs shown ahead of it, so that each glyph is tested against the fills after it only.
@@ -913,13 +984,13 @@ class TextCollector {
         index.add(cover);
       }
       const clip = this.clips[at] ?? Clip.NONE;
-      const [core, inner] = this.cores[at] ?? [];
-      if (glyph === undefined || core === undefined || inner === undefined) {
+      const boxes = this.cores[at];
+      if (glyph === undefined || boxes === undefined) {
         continue;
       }
       const painted: PaintedGlyph = { clip, spot: this.spotShows.has(sequence) };
       const covered = coveredBy(index, glyph.quad, painted);
-      const coreHidden = hiddenPart(index, [core, inner], painted);
+      const coreHidden = hiddenPart(glyph, boxes, { ...painted, covers: index, box: this.cutBy(visible, glyph, at) });
       if (covered || coreHidden !== 'none') {
         result[at] = { ...glyph, covered, coreHidden };
       }
@@ -1014,7 +1085,7 @@ const collectText = (
   const warnings = new PageWarnings('with-repeats');
   const collector = new TextCollector(
     parts,
-    maxGlyphs,
+    { pageIndex, maxGlyphs },
     changedBetween,
     warnings,
     holding === undefined
@@ -1068,7 +1139,7 @@ const collectText = (
     const { cropBox, mediaBox } = boxesOf(parts, pageIndex, warnings);
     return {
       page: pageIndex,
-      glyphs: collector.markCoverage(covers, indexHeld),
+      glyphs: collector.markCoverage(covers, visibleBox({ cropBox, mediaBox }), indexHeld),
       fonts: collector.fonts(),
       actualText: collector.spans.spans,
       cropBox,

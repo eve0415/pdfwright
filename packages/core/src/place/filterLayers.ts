@@ -3,16 +3,18 @@ import type { InterpretOptions, InterpreterLimits } from '../content/interpreter
 import type { OperandStorage } from '../content/operands.ts';
 import type { OptionalContent } from '../content/optionalContent.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
+import type { ResourceCategory } from '../document/resourceSharing.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { ByteView } from '../object/spanView.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { LexContext } from '../parse/lexer.ts';
-import type { Pruning, ResourceCategory, UsedNames } from './resourceNames.ts';
+import type { Pruning, UsedNames } from './resourceNames.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { readTransientContent } from '../content/contentOperations.ts';
 import { interpreterLimits } from '../content/interpreter.ts';
+import { forEachNameUse } from '../content/nameUses.ts';
 import { checkOperands, isTextRenderingMode } from '../content/operands.ts';
 import { allocate } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -31,7 +33,7 @@ import { currentMeter, pollStop } from '../operation/operation.ts';
 import { isRegular, isWhitespace } from '../parse/characterClass.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../parse/lexer.ts';
 
-import { addName, categoryKey, forEachNameUse, prunedResources } from './resourceNames.ts';
+import { addName, categoryKey, prunedResources } from './resourceNames.ts';
 
 /** The operations and decoded content bytes a layer filter may read, with the bytes its render-mode wrappers add, as `renderPage`'s `maxOperations` and `maxContentBytes` bound what it interprets, with what the filter has read so far; one budget is shared by every stream a placement filters. */
 export interface LayerFilterBudget extends InterpreterLimits {
