@@ -54,6 +54,30 @@ const bySearch = <T extends { readonly start: number; readonly end: number }>(it
   return undefined;
 };
 
+// Ranges for a binary search, in increasing order and disjoint. The specification requires both of a subtable's ranges, but fonts break it, such as with segments that share a code or a closing segment written twice, and FreeType reads them.
+// Such ranges are sorted by their starts, those that start together in the order listed, and each is cut to the codes past the ones before it, so that a code takes the first range that holds it and no code is lost; `cut` gives a range from a later start.
+const disjoint = <T extends { readonly start: number; readonly end: number }>(ranges: Array<T>, cut: (range: T, start: number) => T): ReadonlyArray<T> => {
+  let covered = -1;
+  if (
+    ranges.every(({ start, end }) => {
+      const follows = start > covered;
+      covered = end;
+      return follows;
+    })
+  ) {
+    return ranges;
+  }
+  covered = -1;
+  const kept: Array<T> = [];
+  for (const range of ranges.sort((left, right) => left.start - right.start)) {
+    if (range.end > covered) {
+      kept.push(range.start > covered ? range : cut(range, covered + 1));
+      covered = range.end;
+    }
+  }
+  return kept;
+};
+
 const reverseCharacters = <T extends { readonly start: number; readonly end: number }>(
   ranges: ReadonlyArray<T>,
   glyph: (range: T, codePoint: number) => number | undefined,
@@ -82,7 +106,7 @@ const reverseCharacters = <T extends { readonly start: number; readonly end: num
   };
 };
 
-// OpenType 1.9.1, cmap, Format 4: Segment mapping to delta values.
+// OpenType 1.9.1, cmap, Format 4: Segment mapping to delta values. A segment that starts after its end maps nothing.
 export const format4 = (table: Uint8Array): Pick<TrueTypeCmap, 'glyph' | 'characters'> => {
   const read = sfntReader(table);
   const length = Math.min(read.u16(2), table.length);
@@ -90,21 +114,26 @@ export const format4 = (table: Uint8Array): Pick<TrueTypeCmap, 'glyph' | 'charac
   if (!Number.isInteger(count) || 16 + 8 * count > length) {
     throw new ParseError('the format 4 segment count does not fit the subtable', 0, 'font-invalid');
   }
-  const segments: Array<Segment> = [];
+  const listed: Array<Segment> = [];
   for (let index = 0; index < count; index++) {
     const rangeOffset = read.u16(16 + 6 * count + 2 * index);
     const end = read.u16(14 + 2 * index);
     const start = read.u16(16 + 2 * count + 2 * index);
-    if (start > end || (segments.length > 0 && start <= (segments.at(-1)?.end ?? 0))) {
-      throw new ParseError('the format 4 segments are not ordered and disjoint', 0, 'font-invalid');
+    if (start <= end) {
+      listed.push({
+        end,
+        start,
+        delta: read.u16(16 + 4 * count + 2 * index),
+        glyphs: rangeOffset === 0 ? 0 : 16 + 6 * count + 2 * index + rangeOffset,
+      });
     }
-    segments.push({
-      end,
-      start,
-      delta: read.u16(16 + 4 * count + 2 * index),
-      glyphs: rangeOffset === 0 ? 0 : 16 + 6 * count + 2 * index + rangeOffset,
-    });
   }
+  const segments = disjoint(listed, ({ end, start, delta, glyphs }, from) => ({
+    end,
+    start: from,
+    delta,
+    glyphs: glyphs === 0 ? 0 : glyphs + 2 * (from - start),
+  }));
   const view = sfntReader(table.subarray(0, length));
   const glyph = (segment: Segment, codePoint: number): number | undefined => {
     // A segment whose idRangeOffset is not 0 reads the glyph from glyphIdArray, and a glyph found there that is not 0 takes idDelta too; idDelta arithmetic is modulo 65536.
@@ -137,23 +166,26 @@ interface Group {
   readonly glyph: number;
 }
 
-// OpenType 1.9.1, cmap, Format 12: Segmented coverage.
+// OpenType 1.9.1, cmap, Format 12: Segmented coverage. A group that starts after its end maps nothing.
 export const format12 = (table: Uint8Array): Pick<TrueTypeCmap, 'glyph' | 'characters'> => {
   const read = sfntReader(table);
   const count = read.u32(12);
   if (16 + 12 * count > Math.min(read.u32(4), table.length)) {
     throw new ParseError('the format 12 group count does not fit the subtable', 0, 'font-invalid');
   }
-  const groups: Array<Group> = [];
+  const listed: Array<Group> = [];
   for (let index = 0; index < count; index++) {
     const at = 16 + 12 * index;
     const start = read.u32(at);
     const end = read.u32(at + 4);
-    if (start > end || end > 0x10_ff_ff || (groups.length > 0 && start <= (groups.at(-1)?.end ?? 0))) {
-      throw new ParseError('the format 12 groups are not ordered and disjoint', 0, 'font-invalid');
+    if (end > 0x10_ff_ff) {
+      throw new ParseError('a format 12 group ends past U+10FFFF', 0, 'font-invalid');
     }
-    groups.push({ start, end, glyph: read.u32(at + 8) });
+    if (start <= end) {
+      listed.push({ start, end, glyph: read.u32(at + 8) });
+    }
   }
+  const groups = disjoint(listed, ({ start, end, glyph }, from) => ({ start: from, end, glyph: glyph + (from - start) }));
   const glyph = (group: Group, codePoint: number): number | undefined => {
     const mapped = group.glyph + (codePoint - group.start);
     return mapped === 0 ? undefined : mapped;
@@ -240,6 +272,18 @@ const format14 = (table: Uint8Array): ReadonlyMap<number, Selector> => {
   return selectors;
 };
 
+// The selectors `read` gives, none when the format 14 subtable is damaged or holds more than MAX_VARIATION_ENTRIES.
+const orNoSelectors = (read: () => ReadonlyMap<number, Selector>): ReadonlyMap<number, Selector> => {
+  try {
+    return read();
+  } catch (error) {
+    if (error instanceof ParseError || (error instanceof ResourceLimitError && error.reason === 'cmap-variation-entries')) {
+      return new Map();
+    }
+    throw error;
+  }
+};
+
 interface Subtable {
   readonly platform: number;
   readonly encoding: number;
@@ -264,26 +308,37 @@ const rank = (subtable: Subtable): number =>
 
 /**
  * Reads the Unicode subtable of a `cmap` table given as its own bytes: `absent` when it has no format 4 or 12 Unicode subtable.
- * Damaged bytes throw ParseError, whose offset is relative to the table: reason `font-truncated` for a read past the table's end, and `font-invalid` for a count that does not fit its subtable or ranges that are not ordered and disjoint.
+ * Damaged bytes throw ParseError, whose offset is relative to the table: reason `font-truncated` for a read past the table's end, and `font-invalid` for a count that does not fit its subtable or a group past U+10FFFF. Ranges out of order or overlapping are read (`disjoint`).
+ * In a font file the caller opens to set text in (`font-file`), damage in any subtable record or in the format 14 subtable throws too, and more than MAX_VARIATION_ENTRIES variation entries throw ResourceLimitError with reason `cmap-variation-entries`, since text set without the variants would show other glyphs.
+ * In a program a document embeds (`embedded`), whose variation sequences only confirm what the document shows, a format 14 subtable that is damaged or larger lists no sequence, and a record whose offset lies past the table is left out, its error thrown only when no Unicode subtable is left.
  */
-export const readCmapTable = (table: Uint8Array): Extract<CmapReading, { kind: 'cmap' | 'absent' }> => {
+export const readCmapTable = (table: Uint8Array, use: 'font-file' | 'embedded'): Extract<CmapReading, { kind: 'cmap' | 'absent' }> => {
   const read = sfntReader(table);
   const count = read.u16(2);
   const subtables: Array<Subtable> = [];
+  let leftOut: number | undefined;
   for (let index = 0; index < count; index++) {
     const record = 4 + 8 * index;
     const offset = read.u32(record + 4);
-    subtables.push({ platform: read.u16(record), encoding: read.u16(record + 2), offset, format: read.u16(offset) });
+    if (use === 'embedded' && offset + 2 > table.length) {
+      leftOut ??= offset;
+    } else {
+      subtables.push({ platform: read.u16(record), encoding: read.u16(record + 2), offset, format: read.u16(offset) });
+    }
   }
   const unicode = subtables.filter(subtable => rank(subtable) >= 0).toSorted((left, right) => rank(left) - rank(right));
   const [chosen] = unicode;
   if (chosen === undefined) {
+    if (leftOut !== undefined) {
+      throw new ParseError('a cmap subtable offset lies past the end of the table', leftOut, 'font-truncated');
+    }
     return { kind: 'absent' };
   }
   const body = table.subarray(chosen.offset);
   const { glyph, characters } = chosen.format === 12 ? format12(body) : format4(body);
   const variations = subtables.find(subtable => subtable.platform === 0 && subtable.encoding === 5 && subtable.format === 14);
-  const selectors = variations === undefined ? new Map<number, Selector>() : format14(table.subarray(variations.offset));
+  const readSelectors = (): ReadonlyMap<number, Selector> => (variations === undefined ? new Map() : format14(table.subarray(variations.offset)));
+  const selectors = use === 'font-file' ? readSelectors() : orNoSelectors(readSelectors);
   return {
     kind: 'cmap',
     cmap: {
@@ -306,11 +361,11 @@ export const readCmapTable = (table: Uint8Array): Extract<CmapReading, { kind: '
   };
 };
 
-/** Reads the Unicode `cmap` subtable of a TrueType or OpenType program: `absent` when the program has no `cmap` table or no format 4 or 12 Unicode subtable, `unreadable` with a reason when the bytes are damaged. */
+/** Reads the Unicode `cmap` subtable of a TrueType or OpenType program a document embeds (readCmapTable): `absent` when the program has no `cmap` table or no format 4 or 12 Unicode subtable, `unreadable` with a reason when the bytes are damaged. */
 export const readTrueTypeCmap = (program: Uint8Array): CmapReading => {
   try {
     const table = findTable(program, 'cmap');
-    return table === undefined ? { kind: 'absent' } : readCmapTable(table);
+    return table === undefined ? { kind: 'absent' } : readCmapTable(table, 'embedded');
   } catch (error) {
     if (error instanceof ParseError) {
       return { kind: 'unreadable', reason: error.message };

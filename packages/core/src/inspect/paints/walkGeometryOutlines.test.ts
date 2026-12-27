@@ -408,7 +408,7 @@ describe('unavailable outlines', () => {
       ['(A) Tj', simpleObjects('Type1')],
       ['(A) Tj', simpleObjects('Type1', { file: 'FontFile', bytes: new TextEncoder().encode('%!PS-AdobeFont-1.0') })],
       ['(A) Tj', simpleObjects('Type1', { file: 'FontFile3', bytes: Uint8Array.of(2, 0, 5, 0, 0), dictionary: '/Subtype/Type1C' })],
-      ['(A) Tj', simpleObjects('Type1', { file: 'FontFile3', bytes: CFF_PROGRAM })],
+      ['(A) Tj', simpleObjects('Type1', { file: 'FontFile3', bytes: new TextEncoder().encode('not a font program') })],
       ['(A) Tj', simpleObjects('TrueType', { file: 'FontFile2', bytes: new TextEncoder().encode('not a font program') })],
       ['<00410042> Tj', [...type0Objects(PROGRAM, ' 124 0 R'), PARTIAL_CMAP]],
     ];

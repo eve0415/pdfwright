@@ -22,6 +22,7 @@ const names = (entries: ReadonlyArray<readonly [string, number]>): SimpleTrueTyp
 // A font with no subtables, no post names and no flags, for the code 0x41.
 const NOTHING = {
   windowsUnicode: undefined,
+  otherUnicode: undefined,
   macRoman: undefined,
   windowsSymbol: undefined,
   postNames: () => undefined,
@@ -291,6 +292,36 @@ describe('where the first way finds no glyph', () => {
     ]);
     expect(select({ symbolic: true, name: 'A', code: 0x42, windowsSymbol: lookup([]), windowsUnicode })).toBe(117);
   });
+
+  it('takes the name, then the code, through the other Unicode subtable of a program with no (3, 1) subtable, after both ways and the post names', () => {
+    const otherUnicode = lookup([
+      [0x20_ac, 121],
+      [0x80, 122],
+      [0x81, 123],
+    ]);
+    const euro = { nonsymbolic: true, name: 'Euro', code: 0x80, otherUnicode } as const;
+    expect(select(euro)).toBe(121);
+    expect(select({ ...euro, symbolic: true })).toBe(121);
+    expect(select({ ...euro, name: 'nosuch' })).toBe(122);
+    expect(select({ ...euro, macRoman: lookup([[0xdb, 124]]) })).toBe(124);
+    expect(select({ ...euro, macRoman: lookup([]) })).toBe(121);
+    expect(select({ ...euro, postNames: names([['Euro', 125]]) })).toBe(125);
+    expect(select({ symbolic: true, code: 0x81, otherUnicode })).toBe(123);
+  });
+
+  it.each(['windowsUnicode', 'otherUnicode'] as const)(
+    'takes the code in the private-use ranges of a (3, 0) subtable through %s, after the code itself',
+    subtable => {
+      const privateUse = lookup([
+        [0x8d, 131],
+        [0xf0_8d, 132],
+        [0xf0_8e, 133],
+        [0xf1_8e, 134],
+        [0xf2_8f, 135],
+      ]);
+      expect([0x8d, 0x8e, 0x8f, 0x90].map(code => select({ symbolic: true, code, [subtable]: privateUse }))).toStrictEqual([131, 133, 135, 0]);
+    },
+  );
 
   it('selects glyph 0, .notdef, when no way finds a glyph', () => {
     expect(select({})).toBe(0);

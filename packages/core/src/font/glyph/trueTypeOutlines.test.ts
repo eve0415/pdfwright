@@ -1134,17 +1134,28 @@ describe('damaged programs', () => {
   });
 
   it.each([
-    ['Offset32', false, 16],
-    ['Offset16', true, 8],
-  ] as const)('refuses a %s loca table shorter than numGlyphs + 1 offsets and reads one of that length', (_name, shortLoca, length) => {
+    ['Offset32', false, 4],
+    ['Offset16', true, 2],
+  ] as const)('reads the glyphs whose offset a short %s loca table holds, the last one to the end of the glyf table', (_name, shortLoca, width) => {
     const font = fontOf([EMPTY, A, B], { shortLoca });
     const loca = findTable(font, 'loca');
-    expect(loca?.length).toBe(length);
-    expect(readTrueTypeOutlines(tablesOf(font)).glyphCount).toBe(3);
-    expect(() => readTrueTypeOutlines(tablesOf(font, new Map([['loca', loca?.subarray(0, length - 1)]])))).toThrow(ParseError);
-    expect(() => readTrueTypeOutlines(tablesOf(font, new Map([['loca', loca?.subarray(0, length - 1)]])))).toThrow(
-      expect.objectContaining({ reason: 'font-truncated', offset: length - 1 }),
-    );
+    expect(loca?.length).toBe(4 * width);
+    const whole = readTrueTypeOutlines(tablesOf(font));
+    const cut = (length: number): TrueTypeOutlines => readTrueTypeOutlines(tablesOf(font, new Map([['loca', loca?.subarray(0, length)]])));
+    // The offset after the last glyph is missing, whole or in its last byte.
+    for (const length of [4 * width - 1, 3 * width]) {
+      expect([0, 1, 2].map(glyph => cut(length).outline(glyph))).toStrictEqual([0, 1, 2].map(glyph => whole.outline(glyph)));
+    }
+    // The offset of glyph 2 is missing too.
+    expect(shapeOf(cut(3 * width - 1), 0)).toStrictEqual(shapeOf(whole, 0));
+    expect(() => cut(3 * width - 1).outline(2)).toThrow(ParseError);
+    expect(() => cut(3 * width - 1).outline(2)).toThrow(expect.objectContaining({ reason: 'font-truncated', offset: 2 * width }));
+    // Two offsets give glyph 1 its start; fewer give no glyph but glyph 0, .notdef, and the program is refused whole.
+    expect(shapeOf(cut(2 * width), 0)).toStrictEqual(shapeOf(whole, 0));
+    for (const length of [0, width, 2 * width - 1]) {
+      expect(() => cut(length)).toThrow(ParseError);
+      expect(() => cut(length)).toThrow(expect.objectContaining({ reason: 'font-truncated', offset: length }));
+    }
   });
 
   describe('loca entries', () => {

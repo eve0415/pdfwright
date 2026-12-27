@@ -63,6 +63,16 @@ describe('glyph bounds of TrueType programs', () => {
     expect(boundsOf(font, [0])).toStrictEqual([[-0.1, -0.2, 0.3, 0.4]]);
   });
 
+  it('takes the end of glyf for the glyph whose end a short loca table does not hold, and gives no box to one without a start', () => {
+    const font = program([
+      ['head', head(1000, 1)],
+      ['maxp', maxp(3)],
+      ['loca', u32(0, 10)],
+      ['glyf', [...glyph(0, 0, 100, 200), ...glyph(0, 0, 300, 400)]],
+    ]);
+    expect(boundsOf(font, [0, 1, 2])).toStrictEqual([[0, 0, 0.1, 0.2], [0, 0, 0.3, 0.4], undefined]);
+  });
+
   it('does not classify equal loca offsets beyond glyf as an empty glyph', () => {
     const font = program([
       ['head', head(1000, 1)],

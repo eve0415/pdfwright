@@ -23,6 +23,12 @@ const widthsOf = (body: string, subtype: FontSubtype): SimpleWidths => {
   return inOperation(() => simpleWidths({ source: document, font: object.entries, subtype, descriptor: readDescriptor(document, object.entries) }));
 };
 
+// The widths of codes 64 to 69 and the problems of a font of `entries`, whose descriptor gives MissingWidth 7.
+const readWith = (entries: string, subtype: FontSubtype = 'Type1') => {
+  const read = widthsOf(`<<${entries}/FontDescriptor<</MissingWidth 7>>>>`, subtype);
+  return read === undefined ? undefined : { widths: [64, 65, 66, 67, 68, 69].map(code => read.width(code)), problems: read.problems };
+};
+
 describe('Widths', () => {
   const widths300 = Array.from({ length: 300 }, (_, index) => String(1000 + index));
 
@@ -46,26 +52,42 @@ describe('Widths', () => {
     ]);
   });
 
-  it('gives no widths when one item of Widths is not a number, however far past the codes it lies', () => {
-    const damaged = [...widths300.slice(0, 299), '/x'].join(' ');
-    expect(widthsOf(`<</FirstChar 0/Widths[${damaged}]>>`, 'Type1')).toBeUndefined();
+  it('gives the codes of the items of Widths that are not numbers MissingWidth, or 0 in a Type 3 font, and the others theirs, counting the damage', () => {
+    // Object 99 does not exist, so a reference to it is null (ISO 32000-1:2008, 7.3.10).
+    const entries = '/FirstChar 65/Widths[600 null 99 0 R/x 500]';
+    const problems = [expect.stringMatching(/\b3 items\b/u)];
+    expect(readWith(entries)).toStrictEqual({ widths: [7, 600, 7, 7, 7, 500], problems });
+    expect(readWith(entries, 'Type3')).toStrictEqual({ widths: [0, 600, 0, 0, 0, 500], problems });
   });
-});
 
-// What reading the widths of a font whose Widths holds `count` numbers, or a name as its last item, charges beyond parsing it.
-const chargeOf = (count: number, last = '5'): number => {
-  const { document, object } = objectIn(`<</FirstChar 0/Widths[${'5 '.repeat(count - 1)}${last}]>>`);
-  if (object.kind !== 'dictionary') {
-    throw new Error('object 10 is not a dictionary');
-  }
-  const budgets = operationBudgets({ maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: 0 });
-  withBudgets(budgets, () => simpleWidths({ source: document, font: object.entries, subtype: 'Type1', descriptor: readDescriptor(document, object.entries) }));
-  return budgets.meter.used;
-};
+  it('does not count an item that is not a number for a code past LastChar or past 255', () => {
+    expect(readWith('/FirstChar 65/LastChar 66/Widths[600 610/x]')).toStrictEqual({ widths: [7, 600, 610, 7, 7, 7], problems: [] });
+    expect(widthsOf(`<</FirstChar 0/Widths[${widths300.slice(0, 256).join(' ')}/x]>>`, 'Type1')?.problems).toStrictEqual([]);
+    expect(widthsOf(`<</FirstChar 0/Widths[${widths300.slice(0, 255).join(' ')}/x]>>`, 'Type1')?.problems).toHaveLength(1);
+  });
 
-describe('the charge for Widths', () => {
-  it('is 128 bytes for each item past the 256 a font can use, each time a font reads the array', () => {
-    expect([chargeOf(1), chargeOf(256), chargeOf(257), chargeOf(1256), chargeOf(1256, '/x')]).toStrictEqual([0, 0, 128, 128_000, 128_000]);
+  it.each(['', '/FirstChar/x'])('takes a FirstChar that is absent or not a number as 0, with a problem, given "%s"', firstChar => {
+    const read = widthsOf(`<<${firstChar}/Widths[${widths300.join(' ')}]>>`, 'Type1');
+    expect([[0, 65, 255].map(code => read?.width(code)), read?.problems]).toStrictEqual([[1000, 1065, 1255], [expect.stringContaining('FirstChar')]]);
+  });
+
+  it('gives no widths when no code has a width that is a number', () => {
+    expect(readWith('/FirstChar 65/Widths[null/x]')).toBeUndefined();
+  });
+
+  it('reads no item of Widths past those the codes can use', () => {
+    // Item 256 names object 11, whose read would charge its parse.
+    const document = fontDocument([
+      { number: 10, body: `<</FirstChar 0/Widths[${'5 '.repeat(256)}11 0 R]>>` },
+      { number: 11, body: '6' },
+    ]);
+    const font = inOperation(() => document.objects.deref(pdfReference(10, 0)));
+    if (font?.kind !== 'dictionary') {
+      throw new Error('object 10 is not a dictionary');
+    }
+    const budgets = operationBudgets({ maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: 0 });
+    withBudgets(budgets, () => simpleWidths({ source: document, font: font.entries, subtype: 'Type1', descriptor: readDescriptor(document, font.entries) }));
+    expect(budgets.meter.used).toBe(0);
   });
 });
 

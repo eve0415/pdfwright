@@ -478,10 +478,10 @@ const ROWS: ReadonlyArray<{
     refuses: [withTrueType('BT /T 16 Tf (l) Tj ET', { entry: 'FontFile3', bytes: Uint8Array.of(2, 0, 5, 0, 0), dictionary: '/Subtype/Type1C' }, 'Type1')],
   },
   {
-    case: 'an OpenType program under a FontFile3 without a Subtype, against one with Subtype OpenType',
+    case: 'a program that is neither an sfnt nor CFF under a FontFile3 without a Subtype, against an OpenType one',
     construct: 'text-outline-unsupported-program',
-    converts: [withTrueType('BT /T 16 Tf (l) Tj ET', { entry: 'FontFile3', bytes: labelTrueTypeProgram(), dictionary: '/Subtype/OpenType' })],
-    refuses: [withTrueType('BT /T 16 Tf (l) Tj ET', { entry: 'FontFile3', bytes: labelTrueTypeProgram() })],
+    converts: [withTrueType('BT /T 16 Tf (l) Tj ET', { entry: 'FontFile3', bytes: labelTrueTypeProgram() })],
+    refuses: [withTrueType('BT /T 16 Tf (l) Tj ET', { entry: 'FontFile3', bytes: new TextEncoder().encode('not a font program') })],
   },
   {
     case: 'a program that cannot be read, against one that can',
