@@ -420,6 +420,25 @@ describe('pdfx structural checker', () => {
       ]);
     });
 
+    it.each<[string, Fields, 'not-checked' | 'violation']>([
+      ['valid', [], 'not-checked'],
+      ['without OutputConditionIdentifier', [['OutputConditionIdentifier', undefined]], 'violation'],
+    ])('does not pass a file with a second GTS_PDFX intent when the first is %s', (_, overrides, entriesStatus) => {
+      const document = withIntents(document => [pdfxIntent(document, overrides), pdfxIntent(document, [['OutputConditionIdentifier', undefined]])]);
+      expect(['X4-OI-PRESENT', 'X4-OI-ENTRIES', 'X4-OI-PROFILE'].map(rule => statuses(document)[rule])).toStrictEqual([
+        'not-checked',
+        entriesStatus,
+        'not-checked',
+      ]);
+    });
+
+    it('counts a GTS_PDFX intent that OutputIntents lists twice as one', () => {
+      const document = raw();
+      const intent = document.object(pdfDictionary(entries(pdfxIntent(document))));
+      setCatalogEntry(document, 'OutputIntents', pdfArray([intent, intent]));
+      expect(['X4-OI-PRESENT', 'X4-OI-ENTRIES', 'X4-OI-PROFILE'].map(rule => statuses(document)[rule])).toStrictEqual(['passed', 'passed', 'passed']);
+    });
+
     it('reports no GTS_PDFX intent when only another subtype is present', () => {
       const document = withIntents(document => [pdfxIntent(document, [['S', pdfName('GTS_PDFA1')]])]);
       expect(statusOf(document, 'X4-OI-PRESENT')).toBe('violation');
@@ -533,12 +552,26 @@ describe('pdfx structural checker', () => {
 
     it.each<[number, 'violation' | 'not-checked', RegExp]>([
       [24 * 1024 * 1024, 'violation', /invalid or unsupported/],
-      [24 * 1024 * 1024 + 1, 'not-checked', /24 MiB/],
+      [24 * 1024 * 1024 + 1, 'not-checked', /exceeds a parsing limit: ICC profile exceeds maxIccProfileBytes$/],
     ])('parses a %i-byte profile only up to the 24 MiB limit', (size, status, detail) => {
       const document = withIntents(document => [pdfxIntent(document, [], new Uint8Array(size))], { maxDecodedBytes: 32 * 1024 * 1024 });
       const entry = finding(document, 'X4-OI-PROFILE');
       expect(entry?.status).toBe(status);
       expect(entry?.detail).toMatch(detail);
+    });
+
+    it('names the limit that a small profile with too many tags exceeds', () => {
+      // ICC.1:2022, 7.3.1: the tag count follows the 128-byte header.
+      const bytes = Uint8Array.from(profile);
+      new DataView(bytes.buffer).setUint32(128, 8193);
+      const entry = finding(
+        withIntents(document => [pdfxIntent(document, [], bytes)]),
+        'X4-OI-PROFILE',
+      );
+      expect([entry?.status, entry?.detail.split(' because ')[1]]).toStrictEqual([
+        'not-checked',
+        'the profile exceeds a parsing limit: ICC tag count exceeds 8192',
+      ]);
     });
   });
 
@@ -589,6 +622,10 @@ describe('pdfx structural checker', () => {
 
     it.each<[string, 'violation' | 'passed', RegExp]>([
       ['/TrimBox[0 0 100 100]', 'passed', /inside/],
+      ['/BleedBox[0 0 100 100]/TrimBox[10 10 90 90]', 'passed', /inside/],
+      // 14.11.2.1: a bleed box that extends beyond the media box is reduced to their intersection, which still holds this trim box.
+      ['/BleedBox[0 0 100 101]/TrimBox[10 10 90 90]', 'passed', /inside/],
+      ['/BleedBox[0 0 100 101]/TrimBox[10 10 90 102]', 'violation', /MediaBox/],
       ['/ArtBox[10 10 90 90]', 'passed', /inside/],
       ['/TrimBox[-1 0 100 100]', 'violation', /MediaBox/],
       ['/TrimBox[0 0 101 100]', 'violation', /MediaBox/],
@@ -739,6 +776,22 @@ describe('pdfx structural checker', () => {
       const document = prepared();
       setCatalogEntry(document, 'Extra', stream(document, Uint8Array.of(0), [['Filter', pdfName('LZWDecode')]]));
       expect(statusOf(document, 'X4-LZW')).toBe('violation');
+    });
+
+    // ISO 32000-1:2008, 7.3.8.2, Table 5: FFilter filters the data of the file F names. Object 9 has generation 0.
+    it.each<[string, string, 'violation' | 'passed']>([
+      ['LZWDecode alone', '/F(x.bin)/FFilter/LZWDecode', 'violation'],
+      ['LZWDecode beside a Filter that names another generation', '/F(x.bin)/Filter 9 1 R/FFilter/LZWDecode', 'violation'],
+      ['another filter', '/F(x.bin)/FFilter/FlateDecode', 'passed'],
+    ])('reads the filters of external stream data, %s', (_, body, status) => {
+      const document = raw({
+        catalog: '/X 5 0 R',
+        extra: [
+          { number: 5, body: streamBody(body, '') },
+          { number: 9, body: '/x' },
+        ],
+      });
+      expect(statusOf(document, 'X4-LZW')).toBe(status);
     });
 
     it('ignores an LZW stream that nothing references', () => {
@@ -1124,8 +1177,10 @@ describe('pdfx structural checker', () => {
       ['a stream with Alternates', document => stream(document, Uint8Array.of(1), [['Alternates', pdfArray([])]]), 'violation'],
       ['a stream with OPI', document => stream(document, Uint8Array.of(1), [['OPI', pdfDictionary()]]), 'violation'],
       ['a dictionary with OPI', document => document.object(pdfDictionary(entries([['OPI', pdfDictionary()]]))), 'passed'],
+      ['a stream whose data is in another file', document => stream(document, new Uint8Array(), [['F', pdfLiteralString('x.bin')]]), 'violation'],
+      ['a dictionary with an F entry', document => document.object(pdfDictionary(entries([['F', pdfLiteralString('x.bin')]]))), 'passed'],
     ])('checks a catalog that references %s', (_, value, status) => {
-      // ISO 32000-1:2008, 8.10.4, 8.9.5.4 and 14.11.7: reference XObjects, alternate images and OPI entries belong to XObject streams.
+      // ISO 32000-1:2008, 8.10.4, 8.9.5.4 and 14.11.7: reference XObjects, alternate images and OPI entries belong to XObject streams; 7.3.8.2, Table 5: F names the file that holds a stream's data.
       const document = raw();
       setCatalogEntry(document, 'Extra', value(document));
       expect(statusOf(document, 'X4-EXTERNAL')).toBe(status);

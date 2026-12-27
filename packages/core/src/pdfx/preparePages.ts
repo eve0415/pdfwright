@@ -5,6 +5,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 
+import { isSoftMaskedImage, isTransparentState } from '../content/compositing.ts';
 import { readContentByteSpans } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
@@ -13,7 +14,9 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { pt } from '../length/length.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
+import { dictionaryOf, latin1, nameOf, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries as Entries, pdfDictionary, pdfName } from '../object/pdfObject.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 
 /** Adds the default TrimBox when a page has neither TrimBox nor ArtBox by default; `refuse` instead raises ValidationError without a reason under ISO 32000-1:2008, 14.11.2 and Table 30. */
 export interface PdfX4PageOptions {
@@ -29,24 +32,9 @@ export interface PdfX4PageChange {
   readonly addedPageGroups: ReadonlyArray<number>;
 }
 
-const latin1 = new TextDecoder('latin1');
 const key = (name: string): Uint8Array => pdfName(name).bytes;
-const nameOf = (value: PdfObject | undefined): string | undefined => (value?.kind === 'name' ? latin1.decode(value.bytes) : undefined);
-const entriesOf = (internals: DocumentInternals, value: PdfDirectObject | undefined): PdfDictionaryEntries | undefined => {
-  const resolved = internals.objects.deref(value);
-  if (resolved?.kind === 'dictionary') {
-    return resolved.entries;
-  }
-  return resolved?.kind === 'stream' ? resolved.dictionary : undefined;
-};
-// An object number and generation, so that a reference to another generation of an object read before is still read, and refused or read as null, as the loader does (ISO 32000-1:2008, 7.3.10).
-const referenceText = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)}`;
-const numeric = (value: PdfObject | undefined): number | undefined => {
-  if (value?.kind === 'integer') {
-    return value.value;
-  }
-  return value?.kind === 'real' && typeof value.value === 'number' ? value.value : undefined;
-};
+const entriesOf = (internals: DocumentInternals, value: PdfDirectObject | undefined): PdfDictionaryEntries | undefined =>
+  dictionaryOf(internals.objects.deref(value));
 
 // Each token is a tag that only one kind uses, then the length of its text and the text, so two different objects never spell the same text.
 const token = (parts: Array<string>, tag: string, text: string): void => {
@@ -72,13 +60,13 @@ const directText = (value: PdfDirectObject, parts: Array<string>): void => {
       token(parts, 'R', `${String(value.objectNumber)} ${String(value.generation)}`);
       return;
     case 'name':
-      token(parts, 'n', latin1.decode(value.bytes));
+      token(parts, 'n', latin1(value.bytes));
       return;
     case 'string':
-      token(parts, 's', latin1.decode(value.bytes));
+      token(parts, 's', latin1(value.bytes));
       return;
     case 'invalid':
-      token(parts, 'x', latin1.decode(value.bytes));
+      token(parts, 'x', latin1(value.bytes));
       return;
     case 'array':
       parts.push('[');
@@ -90,29 +78,11 @@ const directText = (value: PdfDirectObject, parts: Array<string>): void => {
     case 'dictionary':
       parts.push('<');
       for (const [name, item] of value.entries.entries()) {
-        token(parts, 'k', latin1.decode(name));
+        token(parts, 'k', latin1(name));
         directText(item, parts);
       }
       parts.push('>');
   }
-};
-
-const transparentState = (internals: DocumentInternals, state: PdfDictionaryEntries): boolean => {
-  const { objects } = internals;
-  const fill = objects.deref(state.get(key('ca')));
-  const stroke = objects.deref(state.get(key('CA')));
-  const fillAlpha = numeric(fill);
-  const strokeAlpha = numeric(stroke);
-  if ((fillAlpha !== undefined && fillAlpha < 1) || (strokeAlpha !== undefined && strokeAlpha < 1)) {
-    return true;
-  }
-  const mask = objects.deref(state.get(key('SMask')));
-  if (mask !== undefined && nameOf(mask) !== 'None') {
-    return true;
-  }
-  const blend = objects.deref(state.get(key('BM')));
-  const modes = blend?.kind === 'array' ? blend.items.map(item => nameOf(objects.deref(item))) : [nameOf(blend)];
-  return modes.some(mode => mode !== undefined && mode !== 'Normal' && mode !== 'Compatible');
 };
 
 /** A resource name that content selects, with the operator that selects it. */
@@ -200,7 +170,7 @@ class TransparencyScan {
   private readonly internals: DocumentInternals;
   private readonly page: PdfDictionaryEntries;
   private readonly stack: Array<Frame> = [];
-  // References are remembered with their generation, so that one to another generation, read as null, does not hide the object itself.
+  // References are remembered with their generation, so that one to another generation of an object read before is still read, and refused or read as null, as the loader does (ISO 32000-1:2008, 7.3.10).
   private readonly seen = new Set<string>();
   // Streams that Do skipped, kept apart from the ones read, so that Do passes over each as it passes over one already read, while scn painting one as a pattern or an annotation naming one as its appearance still reads it.
   private readonly skipped = new Set<string>();
@@ -213,12 +183,26 @@ class TransparencyScan {
   private readonly glyphUses = new Map<string, ReadonlyMap<string, Use>>();
   private readonly charProcsUses = new Map<string, ReadonlyArray<Use>>();
   private readonly reading = new Set<string>();
+  private readonly deref = (value: PdfDirectObject | undefined): PdfObject | undefined => this.internals.objects.deref(value);
+  // The appearance subdictionaries read, by their entries, which several annotations can name through one AP dictionary.
+  private readonly subdictionaries = new Set<PdfDictionaryEntries>();
+  private pageUsed = false;
   private steps = 0;
   private depth = 0;
 
   constructor(internals: DocumentInternals, page: PdfDictionaryEntries) {
     this.internals = internals;
     this.page = page;
+  }
+
+  /** Whether anything read so far took its resources from the page, so that another page could give it other ones. */
+  get usedPageResources(): boolean {
+    return this.pageUsed;
+  }
+
+  private pageResources(): PdfDictionaryEntries {
+    this.pageUsed = true;
+    return this.page;
   }
 
   private enter(): void {
@@ -290,7 +274,7 @@ class TransparencyScan {
         }
         const use = next.value;
         if (frame.record !== undefined) {
-          const text = `${use.operator} ${latin1.decode(use.name)}`;
+          const text = `${use.operator} ${latin1(use.name)}`;
           if (!frame.record.has(text)) {
             frame.record.set(text, use);
           }
@@ -338,7 +322,7 @@ class TransparencyScan {
     if (value?.kind !== 'reference') {
       return false;
     }
-    const text = referenceText(value);
+    const text = referenceKey(value);
     if (this.seen.has(text) || (!appearance && this.skipped.has(text))) {
       return false;
     }
@@ -351,7 +335,8 @@ class TransparencyScan {
     const subtype = nameOf(subtypeValue);
     if (subtype === 'Image') {
       this.seen.add(text);
-      return object.dictionary.has(key('SMask')) || object.dictionary.has(key('Mask'));
+      // A Mask entry (ISO 32000-1:2008, 8.9.6) leaves an image opaque where it is painted, but gives the page a group too.
+      return isSoftMaskedImage(object.dictionary, this.deref) || object.dictionary.has(key('Mask'));
     }
     if (subtype !== 'Form' && !appearance) {
       this.skipped.add(text);
@@ -364,7 +349,7 @@ class TransparencyScan {
       return true;
     }
     // ISO 32000-1:2008, 7.8.3: a form written without Resources takes its resources from "the resource dictionary of the page on which they are used".
-    const resources = entriesOf(this.internals, object.dictionary.get(key('Resources'))) ?? this.page;
+    const resources = entriesOf(this.internals, object.dictionary.get(key('Resources'))) ?? this.pageResources();
     const bytes = decodedBytes(this.internals, object);
     if (typeof bytes === 'string') {
       throw new ValidationError(`form content cannot be read: ${bytes}`, 'unreadable-resource');
@@ -375,7 +360,7 @@ class TransparencyScan {
 
   private pattern(value: PdfDirectObject | undefined): boolean {
     if (value?.kind === 'reference') {
-      const text = referenceText(value);
+      const text = referenceKey(value);
       if (this.seen.has(text)) {
         return false;
       }
@@ -387,14 +372,14 @@ class TransparencyScan {
     }
     const entries = pattern.kind === 'stream' ? pattern.dictionary : pattern.entries;
     const state = entriesOf(this.internals, entries.get(key('ExtGState')));
-    if (state !== undefined && transparentState(this.internals, state)) {
+    if (state !== undefined && isTransparentState(state, this.deref)) {
       return true;
     }
     if (pattern.kind !== 'stream') {
       return false;
     }
     // A tiling pattern written without Resources is read with the page's, as a form is, so that what it finds does not depend on which content stream paints it first.
-    const resources = entriesOf(this.internals, entries.get(key('Resources'))) ?? this.page;
+    const resources = entriesOf(this.internals, entries.get(key('Resources'))) ?? this.pageResources();
     const bytes = decodedBytes(this.internals, pattern);
     if (typeof bytes === 'string') {
       throw new ValidationError(`pattern content cannot be read: ${bytes}`, 'unreadable-resource');
@@ -417,7 +402,7 @@ class TransparencyScan {
   }
 
   private font(value: PdfDirectObject | undefined): boolean {
-    if (value?.kind === 'reference' && this.fontObjects.has(referenceText(value))) {
+    if (value?.kind === 'reference' && this.fontObjects.has(referenceKey(value))) {
       return false;
     }
     const font = entriesOf(this.internals, value);
@@ -427,7 +412,7 @@ class TransparencyScan {
     }
     // A reference is remembered only once it names a font, so that a reference to another generation, read as null, does not hide the font itself.
     if (value?.kind === 'reference') {
-      this.fontObjects.add(referenceText(value));
+      this.fontObjects.add(referenceKey(value));
     }
     this.fonts.add(font);
     if (nameOf(this.internals.objects.deref(font.get(key('Subtype')))) !== 'Type3') {
@@ -436,7 +421,7 @@ class TransparencyScan {
     // ISO 32000-1:2008, 9.6.5: each CharProcs entry is a glyph procedure, a content stream; Table 112, Resources: "If any glyph descriptions refer to named resources but this dictionary is absent, the names shall be looked up in the resource dictionary of the page on which the font is used."
     const ownValue = font.get(key('Resources'));
     const own = entriesOf(this.internals, ownValue);
-    const resources = own ?? this.page;
+    const resources = own ?? this.pageResources();
     // A glyph procedure that fonts with different Resources share is read once with each; a direct Resources or CharProcs dictionary is known by its entries, so that one parsed again, as when a glyph selects its own font, is not read again.
     // A reference that names no dictionary, such as one to another generation read as null, leaves the page's Resources in use, so it is keyed as the page.
     let scope = 'page';
@@ -482,7 +467,7 @@ class TransparencyScan {
 
   /** Reads one glyph procedure of a CharProcs walk with the walk's Resources, adding the names it selects to the walk's once they are all known. */
   private glyph(procedure: PdfReference, walk: CharProcsFrame): void {
-    const glyphKey = referenceText(procedure);
+    const glyphKey = referenceKey(procedure);
     const known = this.glyphUses.get(glyphKey);
     if (known !== undefined) {
       this.replay(known.values(), walk.resources, () => {
@@ -517,7 +502,7 @@ class TransparencyScan {
 
   private appearance(value: PdfDirectObject | undefined): boolean {
     if (value?.kind === 'reference') {
-      const text = referenceText(value);
+      const text = referenceKey(value);
       if (this.seen.has(text)) {
         return false;
       }
@@ -528,9 +513,11 @@ class TransparencyScan {
       this.seen.add(text);
     }
     const object = this.internals.objects.deref(value);
-    if (object?.kind !== 'dictionary') {
+    if (object?.kind !== 'dictionary' || this.subdictionaries.has(object.entries)) {
       return false;
     }
+    this.subdictionaries.add(object.entries);
+    chargeItems(object.entries.size);
     this.enter();
     this.stack.push({ kind: 'appearance', children: object.entries.entries(), nests: true, done: undefined });
     return false;
@@ -541,6 +528,7 @@ class TransparencyScan {
     if (annots?.kind !== 'array') {
       return false;
     }
+    chargeItems(annots.items.length);
     for (const item of annots.items) {
       const annotation = entriesOf(this.internals, item);
       const appearances = entriesOf(this.internals, annotation?.get(key('AP')));
@@ -570,7 +558,7 @@ class TransparencyScan {
         return this.pattern(lookup.patterns?.get(name));
       case 'gs': {
         const state = entriesOf(this.internals, lookup.states?.get(name));
-        if (state !== undefined && transparentState(this.internals, state)) {
+        if (state !== undefined && isTransparentState(state, this.deref)) {
           return true;
         }
         // ISO 32000-1:2008, 8.4.5, Table 58: a Font entry is an array of a font and a size, and gs selects that font as Tf does.
@@ -591,7 +579,14 @@ class TransparencyScan {
   }
 }
 
-const pageUsesTransparency = (document: LoadedDocument, internals: DocumentInternals, pageIndex: number): boolean => {
+interface PageScan {
+  readonly document: LoadedDocument;
+  readonly internals: DocumentInternals;
+  /** The indirect Annots arrays, by reference, that are opaque on every page, since nothing they show took its resources from the page. */
+  readonly opaqueAnnots: Set<string>;
+}
+
+const pageUsesTransparency = ({ document, internals, opaqueAnnots }: PageScan, pageIndex: number): boolean => {
   const page = document.page(pageIndex);
   const object = document.get(page.reference);
   if (object.kind !== 'dictionary') {
@@ -612,7 +607,21 @@ const pageUsesTransparency = (document: LoadedDocument, internals: DocumentInter
   }
   const resources = page.resources();
   const scan = new TransparencyScan(internals, resources);
-  return scan.operations(content.streams, resources) || scan.annotations(object.entries.get(key('Annots')));
+  if (scan.operations(content.streams, resources)) {
+    return true;
+  }
+  const annots = object.entries.get(key('Annots'));
+  const shared = annots?.kind === 'reference' ? referenceKey(annots) : undefined;
+  if (shared !== undefined && opaqueAnnots.has(shared)) {
+    return false;
+  }
+  if (scan.annotations(annots)) {
+    return true;
+  }
+  if (shared !== undefined && !scan.usedPageResources) {
+    opaqueAnnots.add(shared);
+  }
+  return false;
 };
 
 const scale = 10 ** DEFAULT_FRACTION_DIGITS;
@@ -664,6 +673,8 @@ export const preparePdfX4Pages = (document: LoadedDocument, options: PdfX4PageOp
 const preparePages = (document: LoadedDocument, internals: DocumentInternals, options: PdfX4PageOptions): PdfX4PageChange => {
   const trim = new Map<number, readonly [number, number, number, number]>();
   const groups: Array<number> = [];
+  // Every page is read before the first edit, so what one page finds of a shared Annots array holds for the next.
+  const scan: PageScan = { document, internals, opaqueAnnots: new Set() };
   for (let index = 0; index < document.pageCount; index++) {
     const page = document.page(index);
     const boxes = page.boxes();
@@ -677,7 +688,7 @@ const preparePages = (document: LoadedDocument, internals: DocumentInternals, op
     if (owner.kind !== 'dictionary') {
       throw new ValidationError('page is not a dictionary', 'unreadable-resource');
     }
-    if (!owner.entries.has(key('Group')) && pageUsesTransparency(document, internals, index)) {
+    if (!owner.entries.has(key('Group')) && pageUsesTransparency(scan, index)) {
       groups.push(index);
     }
   }
@@ -699,7 +710,7 @@ const preparePages = (document: LoadedDocument, internals: DocumentInternals, op
     document.set(page.reference, owner);
   }
   if (trim.size > 0 || groups.length > 0) {
-    internals.objects.requireFullRewrite('color-conversion');
+    internals.objects.requireFullRewrite('pdfx-preparation');
   }
   return { addedTrimBoxes: [...trim.keys()], addedPageGroups: groups };
 };

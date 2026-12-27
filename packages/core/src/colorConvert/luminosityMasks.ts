@@ -26,6 +26,7 @@ import { decodedBytes } from '../filter/readStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
 import { setFlateEncoded } from '../object/flateEncoded.ts';
+import { numberOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries as Entries, readName } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { inMemory } from '../object/publicObject.ts';
@@ -214,11 +215,11 @@ const imageDecode = (scan: MaskScan, image: PdfStream): Array<number> => {
     throw new ValidationError('luminosity image Decode is invalid', 'color-space');
   }
   return value.items.map(item => {
-    const resolved = scan.internals.objects.deref(item);
-    if ((resolved?.kind !== 'integer' && resolved?.kind !== 'real') || typeof resolved.value !== 'number') {
+    const bound = numberOf(scan.internals.objects.deref(item));
+    if (bound === undefined) {
       throw new ValidationError('luminosity image Decode is invalid', 'color-space');
     }
-    return resolved.value;
+    return bound;
   });
 };
 
@@ -255,8 +256,7 @@ const preblendedSoftMask = (scan: MaskScan, image: PdfStream, size: { width: num
     throw new ValidationError('luminosity image soft-mask Matte does not match the image colour space', 'color-space');
   }
   for (const item of matte.items) {
-    const component = scan.internals.objects.deref(item);
-    if ((component?.kind !== 'integer' && component?.kind !== 'real') || typeof component.value !== 'number') {
+    if (numberOf(scan.internals.objects.deref(item)) === undefined) {
       throw new ValidationError('luminosity image soft-mask Matte entry is not numeric', 'color-space');
     }
   }
@@ -274,8 +274,7 @@ const preblendedSoftMask = (scan: MaskScan, image: PdfStream, size: { width: num
       throw new ValidationError('luminosity image soft-mask Decode is invalid', 'color-space');
     }
     for (const item of decode.items) {
-      const bound = scan.internals.objects.deref(item);
-      if ((bound?.kind !== 'integer' && bound?.kind !== 'real') || typeof bound.value !== 'number') {
+      if (numberOf(scan.internals.objects.deref(item)) === undefined) {
         throw new ValidationError('luminosity image soft-mask Decode is invalid', 'color-space');
       }
     }
@@ -559,14 +558,12 @@ const planGrayXObjects = (scan: MaskScan, walk: GrayWalk): ReadonlyArray<GrayXOb
   return plans;
 };
 
-const numberOf = (value: PdfDirectObject): number => {
-  if (value.kind === 'integer') {
-    return value.value;
+const backdropComponent = (value: PdfDirectObject): number => {
+  const component = numberOf(value);
+  if (component === undefined) {
+    throw new ValidationError('soft-mask backdrop is not numeric', 'color-space');
   }
-  if (value.kind === 'real' && typeof value.value === 'number') {
-    return value.value;
-  }
-  throw new ValidationError('soft-mask backdrop is not numeric', 'color-space');
+  return component;
 };
 
 const convertBackdrop = (mask: PdfDictionaryEntries, rgbToGray: (values: ReadonlyArray<number>) => number): PdfDictionaryEntries => {
@@ -578,7 +575,7 @@ const convertBackdrop = (mask: PdfDictionaryEntries, rgbToGray: (values: Readonl
   if (backdrop.kind !== 'array' || backdrop.items.length !== 3) {
     throw new ValidationError('RGB soft-mask backdrop needs three components', 'color-space');
   }
-  const values = backdrop.items.map(item => numberOf(item));
+  const values = backdrop.items.map(item => backdropComponent(item));
   const gray = rgbToGray(values);
   mapped.set(BACKDROP, pdfArray([pdfReal(gray)]));
   return mapped;

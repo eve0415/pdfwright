@@ -22,6 +22,7 @@ import { createPdfFunction } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { listColorants } from '../inspect/colorants/listColorants.ts';
 import { listFonts } from '../inspect/fonts/listFonts.ts';
+import { pt } from '../length/length.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { writeGtsPdfxOutputIntent } from '../pdfx/writeOutputIntent.ts';
 import { comparison } from '../testing/byteComparison.ts';
@@ -433,6 +434,13 @@ describe('conversion options', () => {
     });
     expect([error, after]).toStrictEqual([expect.any(InvalidProfileError), before]);
     expect(error).toMatchObject({ reason: 'bad-tag-data', tag: 'cprt' });
+  });
+
+  it('refuses an incremental save as a colour conversion, although the output intent is written first', () => {
+    const { document } = converted('', '1 0 0 rg 0 0 10 10 re f', []);
+    const save = () => document.save({ mode: 'incremental' });
+    expect(save).toThrow(InvalidArgumentError);
+    expect(save).toThrow(expect.objectContaining({ reason: 'color-conversion' }));
   });
 
   it('refuses to replace an existing output intent for another printing condition by default', () => {
@@ -1550,5 +1558,76 @@ describe('replaced function objects still in use', () => {
       'dictionary',
       'dictionary',
     ]);
+  });
+});
+
+const onePixelImage = (entries: string, data: ReadonlyArray<number>): string =>
+  streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8${entries}`, String.fromCodePoint(...data));
+
+describe('reals that an edit gives as exact lengths', () => {
+  const exact = (value: PdfDirectObject): PdfDirectObject => {
+    if (value.kind === 'array') {
+      return pdfArray(value.items.map(exact));
+    }
+    if (value.kind === 'dictionary') {
+      return pdfDictionary(new PdfDictionaryEntries([...value.entries.entries()].map(([name, item]) => [name, exact(item)])));
+    }
+    return value.kind === 'real' && typeof value.value === 'number' ? pdfReal(pt(value.value)) : value;
+  };
+
+  // A transparent page and its soft mask, with reals in the places colour conversion reads one: calibrated spaces, Decode, Matte, Domain, Background, BC, alpha and annotation colours.
+  const { bytes } = buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        {
+          number: 3,
+          body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R/Annots[5 0 R]/Group<</S/Transparency/CS/DeviceRGB>>/Resources<</ExtGState<</Alpha<</ca 0.5>>/Mask<</SMask<</S/Luminosity/G 6 0 R/BC[0.25 0.5 0.75]>>>>>>/ColorSpace<</Cal[/CalRGB<</WhitePoint[0.9505 1.0 1.089]/Gamma[1.8 2.2 2.4]>>]>>/XObject<</Im 7 0 R>>>>>>',
+        },
+        { number: 4, body: streamBody('', '/Alpha gs /Im Do /Mask gs /Cal cs 0.2 0.4 0.6 sc 0 0 10 10 re f') },
+        { number: 5, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/C[0.9 0.5 0.1]>>' },
+        {
+          number: 6,
+          body: streamBody(
+            '/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency/CS/DeviceRGB>>/Resources<</XObject<</Im 9 0 R>>/Shading<</Sh 10 0 R>>>>',
+            '/Im Do /Sh sh',
+          ),
+        },
+        { number: 7, body: onePixelImage('/ColorSpace/DeviceRGB/SMask 8 0 R/Decode[0.5 1.0 0.0 1.0 0.0 1.0]', [200, 100, 50]) },
+        { number: 8, body: onePixelImage('/ColorSpace/DeviceGray/Matte[0.5 0.25 0.125]', [128]) },
+        { number: 9, body: onePixelImage('/ColorSpace/DeviceRGB/Decode[0.5 1.0 0.0 1.0 0.0 1.0]', [200, 100, 50]) },
+        {
+          number: 10,
+          body: '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 10 0]/Domain[0.0 1.0]/Background[0.75 0.5 0.25]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[0 0 1]/N 1>>>>',
+        },
+      ],
+    },
+  ]);
+
+  const convertedWith = (rewrite: (value: PdfDirectObject) => PdfDirectObject) => {
+    const document = loadDocument(bytes);
+    for (const number of [3, 5, 7, 8, 9, 10]) {
+      const reference = pdfReference(number, 0);
+      const object = document.get(reference);
+      if (object.kind === 'stream') {
+        const dictionary = rewrite(pdfDictionary(object.dictionary));
+        document.set(reference, dictionary.kind === 'dictionary' ? { ...object, dictionary: dictionary.entries } : object);
+      } else {
+        document.set(reference, rewrite(object));
+      }
+    }
+    return { report: convertToCmyk(document, cmykOptions), saved: document.save().toBytes() };
+  };
+
+  it('converts them as the numbers they equal', () => {
+    // ISO 32000-1:2008, 7.3.3: a real is a number however the edit that wrote it holds it, so the two documents hold the same values.
+    const plain = convertedWith(value => value);
+    const lengths = convertedWith(exact);
+    expect(lengths.report).toStrictEqual(plain.report);
+    expect(plain.report.groups.blendingSpaceChanges.alpha).toBe(1);
+    expect(comparison(lengths.saved, plain.saved)).toStrictEqual([plain.saved.length, -1]);
   });
 });

@@ -1,5 +1,4 @@
 import type { WorkBudget } from '../error/workBudget.ts';
-import type { Length } from '../length/length.ts';
 import type { PdfDictionaryEntries } from './pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from './pdfObject.ts';
 import type { StreamBytes } from './streamBytes.ts';
@@ -7,6 +6,7 @@ import type { StreamBytes } from './streamBytes.ts';
 import { sameBytes } from '../bytes/compareBytes.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 
+import { numberOf, realNumber } from './objectValues.ts';
 import { nullEntriesOf } from './pdfDictionaryEntries.ts';
 import { sameStreamBytes } from './streamBytes.ts';
 import { DEFAULT_WALK_LIMITS } from './valueWalk.ts';
@@ -16,16 +16,6 @@ import { DEFAULT_WALK_LIMITS } from './valueWalk.ts';
  * `lenient`: numbers compare by value, as ISO 32000-1:2008, 7.3.3, NOTE 2 allows ("Wherever a real number is expected, an integer may be used instead"), and strings by bytes alone.
  */
 export type EqualityMode = 'strict' | 'lenient';
-
-// An exact length is compared through the double nearest to it, which is the value a parsed real holds.
-const numeric = (value: number | Length): number => (typeof value === 'number' ? value : Number(value.numerator) / Number(value.denominator));
-
-const numberOf = (value: PdfObject): number | undefined => {
-  if (value.kind === 'integer') {
-    return value.value;
-  }
-  return value.kind === 'real' ? numeric(value.value) : undefined;
-};
 
 type PdfString = Extract<PdfObject, { kind: 'string' }>;
 type PdfReference = Extract<PdfObject, { kind: 'reference' }>;
@@ -46,7 +36,7 @@ const scalarEqual = (left: PdfObject, right: PdfObject, mode: EqualityMode): boo
     return (right.kind === 'name' || right.kind === 'invalid') && right.kind === left.kind && sameBytes(left.bytes, right.bytes);
   }
   if (left.kind === 'real') {
-    return right.kind === 'real' && numeric(left.value) === numeric(right.value);
+    return right.kind === 'real' && realNumber(left.value) === realNumber(right.value);
   }
   if (left.kind === 'boolean') {
     return right.kind === 'boolean' && left.value === right.value;

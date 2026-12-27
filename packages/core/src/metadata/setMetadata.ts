@@ -25,7 +25,7 @@ import { changesDigest, deriveInstanceId, resolveDocumentId } from './identifier
 import { XMP_MM_NAMESPACE } from './mapping.ts';
 import { scanPackets } from './packetScan.ts';
 import { MetadataReader, readMetadataState } from './readMetadata.ts';
-import { infoDictionary, managedValues, resolveValues } from './resolveMetadata.ts';
+import { infoDictionary, managedValues, PDFX_CONFORMANCE, resolveValues } from './resolveMetadata.ts';
 import { signatureProtection } from './signatures.ts';
 import { xmpTokenLimit } from './xmp/readXmp.ts';
 import { splicePacket } from './xmp/splicePacket.ts';
@@ -354,6 +354,12 @@ export const setMetadata = (document: LoadedDocument, input: MetadataInput, opti
     // ISO 32000-1:2008, Table 15, Info: "(Optional; shall be an indirect reference)".
     if (state.info !== undefined && state.info.reference === undefined) {
       findings.push({ code: 'info-not-indirect', detail: 'the direct document information dictionary was replaced by an indirect one' });
+    }
+    if (input.pdfxVersion !== undefined && state.info?.entries.has(PDFX_CONFORMANCE) === true) {
+      findings.push({
+        code: 'info-conformance-removed',
+        detail: `Info GTS_PDFXConformance, which names the conformance level of an earlier PDF/X version, was removed beside ${input.pdfxVersion}`,
+      });
     }
     // XMP Part 3 1.6.1: "The XMP must be encoded as UTF-8".
     if (current.written.transcoded) {
