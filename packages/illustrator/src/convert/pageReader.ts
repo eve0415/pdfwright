@@ -2,11 +2,11 @@ import type { AffineMatrix } from '../geometry/transform.ts';
 import type { SpotColor } from '../model/illustratorDocument.ts';
 import type { Chain, Surroundings } from './clipChains.ts';
 import type { ConvertedPaint } from './colours.ts';
-import type { Compositing, PageDraw, PageFill, PageRefusal, PageStroke } from './pageDraws.ts';
+import type { Compositing, PageDraw, PageFill, PageGradient, PageRefusal, PageStroke } from './pageDraws.ts';
 import type { ImageReads, ImageRefusal, PageImage } from './pageImages.ts';
 import type { Approximation, RefusedConstruct } from './pageItems.ts';
 import type { LoadedDocument } from '@pdfwright/core';
-import type { GeometryPaint, PaintTransparencyGroup, UnknownReason } from '@pdfwright/core/inspect';
+import type { GeometryPaint, PaintShading, PaintTransparencyGroup, UnknownReason } from '@pdfwright/core/inspect';
 
 import { sameAlternate } from '../model/spotAlternate.ts';
 import { pageColorantBytes, spotNameKey } from '../model/spotName.ts';
@@ -19,6 +19,7 @@ import { glyphRefusal } from './convertText.ts';
 import { MaskColours } from './maskColours.ts';
 import { sameShape, shapeHasSegment, shapeOf } from './pageDraws.ts';
 import { hasSoftMask, readPageImage, referenceKey } from './pageImages.ts';
+import { PageShadings } from './pageShadings.ts';
 import { penUnder } from './strokePen.ts';
 
 // A paint under a clip chain that is `deep`, which every placement refuses, so that the page holds it once with its other refusals.
@@ -51,7 +52,7 @@ const UNKNOWN_CONSTRUCT = {
 } as const satisfies Record<Exclude<UnknownReason, 'image-samples' | 'blend-mode'>, RefusedConstruct>;
 
 // Whether the fill `fill`, kept without the stroke its operator paints, would show where the page does not show it: `paint` is that stroke, which no item holds, or a paint of the tiling cell it is drawn with. ISO 32000-1:2008, 11.7.4.4: the two composite as one object, in which the stroke knocks the fill out wherever it has shape, also where an alpha constant of 0 leaves it no mark. That cannot be told from an opaque stroke over the fill, which lets nothing show through it. At alpha constants of 1 the stroke composites over the fill as over any paint below it, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 draw it. In a blend mode other than Normal, which one operator gives both, the stroke would mix with the fill it knocks out.
-const altersFill = (document: LoadedDocument, paint: GeometryPaint, fill: PageFill): boolean => {
+const altersFill = (document: LoadedDocument, paint: GeometryPaint, fill: PageFill | PageGradient): boolean => {
   // The paints of a cell a layer hides, or in no pattern, have no shape. Whether a clip or the cell's BBox hides any other is not worked out, so it is judged as if it showed.
   if (paint.mark === 'none' && paint.noMarkBecause !== 'alpha') {
     return false;
@@ -110,7 +111,7 @@ interface AddedSpot {
 // A fill as the page reader keeps it, with the paint that gave it and the spot it added.
 interface ReadFill {
   readonly paint: GeometryPaint;
-  readonly draw: PageFill;
+  readonly draw: PageFill | PageGradient;
   readonly added: AddedSpot | undefined;
 }
 
@@ -127,6 +128,7 @@ export class PageReader {
   // Each image XObject read, by its object number and generation, and the colours the image masks among them are painted in.
   private readonly images = new Map<string, PageImage | ImageRefusal>();
   private readonly maskColours: MaskColours;
+  private readonly shadings: PageShadings;
   readonly refusals: Map<RefusedConstruct, number> = new Map();
   // The fill read last, unless its operator's stroke refused it.
   private filled: ReadFill | undefined;
@@ -145,6 +147,7 @@ export class PageReader {
     this.document = document;
     this.reads = reads;
     this.maskColours = new MaskColours(reads);
+    this.shadings = new PageShadings(document, reads);
     this.blending = new BlendingSpaces(document, pageIndex);
     this.pageGroup = pageGroupOf(document, pageIndex);
   }
@@ -162,7 +165,7 @@ export class PageReader {
     ) {
       this.retract(filled);
     }
-    if (draw?.kind === 'fill') {
+    if (draw?.kind === 'fill' || (draw?.kind === 'gradient' && draw.shape !== undefined)) {
       this.filled = { paint, draw, added: this.added };
     }
     if (draw !== undefined) {
@@ -171,7 +174,7 @@ export class PageReader {
   }
 
   // The fill read just before a paint under the same clip and transparency groups.
-  private fillBefore({ sequence, clip, transparencyGroups }: GeometryPaint): PageFill | undefined {
+  private fillBefore({ sequence, clip, transparencyGroups }: GeometryPaint): PageFill | PageGradient | undefined {
     const { filled } = this;
     return filled !== undefined &&
       filled.paint.sequence + 1 === sequence &&
@@ -206,7 +209,7 @@ export class PageReader {
   }
 
   // What a paint gives, `fill` being the fill read just before it.
-  private draw(paint: GeometryPaint, fill: PageFill | undefined): PageDraw | undefined {
+  private draw(paint: GeometryPaint, fill: PageFill | PageGradient | undefined): PageDraw | undefined {
     // The walk's judgement first: optional content, a soft mask's group, an alpha of 0 or an empty pattern leaves no mark, while the clips around the paint still apply (ISO 32000-1:2008, 8.11.3.1).
     if (paint.mark === 'none') {
       return undefined;
@@ -230,21 +233,28 @@ export class PageReader {
     }
     // A text paint the walk could not resolve, as a Type 3 glyph whose procedure cannot be read, has no glyphs and is refused below for the walk's reason.
     const colour = paintedColour(paint);
-    const glyphs = text && colour !== undefined ? glyphRefusal(paint.glyphs) : undefined;
+    const glyphs = text && (colour !== undefined || paint.shading !== undefined) ? glyphRefusal(paint.glyphs) : undefined;
     if (glyphs !== undefined) {
       return { kind: 'refused', construct: glyphs };
     }
     if (sources.has('tiling-pattern')) {
       return { kind: 'refused', construct: 'tiling-pattern' };
     }
-    if (paint.operation === 'shading') {
-      return { kind: 'refused', construct: 'shading' };
-    }
     if (paint.transfer) {
       return { kind: 'refused', construct: 'transfer-function' };
     }
     if (paint.softMasked) {
       return { kind: 'refused', construct: 'soft-mask' };
+    }
+    // The walk resolves no colour of a shading, which the converter reads. A gradient strokes nothing in the model, and the colour of a d1 glyph is that of the text around it.
+    if (
+      paint.mark === 'unknown' &&
+      (paint.unknownBecause === 'shading' || paint.unknownBecause === 'blend-mode') &&
+      paint.shading !== undefined &&
+      (paint.operation === 'shading' || paint.operation === 'fill' || paint.operation === 'text-fill') &&
+      !sources.has('type3-glyph')
+    ) {
+      return this.gradient(paint, paint.shading);
     }
     if (paint.mark === 'unknown' && paint.unknownBecause !== 'image-samples' && paint.unknownBecause !== 'blend-mode') {
       return { kind: 'refused', construct: UNKNOWN_CONSTRUCT[paint.unknownBecause] };
@@ -308,12 +318,13 @@ export class PageReader {
     if (
       fill !== undefined &&
       oneOperator &&
-      (blends || (fill.alpha === alpha ? alpha < 1 && paint.overprint && !fill.overprint : alpha < 1 || paint.overprint))
+      (blends || (fill.kind === 'fill' && fill.alpha === alpha ? alpha < 1 && paint.overprint && !fill.overprint : alpha < 1 || paint.overprint))
     ) {
       return KNOCKOUT;
     }
-    // At alpha constants of 1 in the Normal blend mode, two operators painting one path in turn give what one gives.
-    const paired = !blends && fill?.blendMode === 'Normal' && fill.alpha === alpha && (oneOperator || (alpha === 1 && sameShape(fill.shape, shape)));
+    // At alpha constants of 1 in the Normal blend mode, two operators painting one path in turn give what one gives. A path filled with a gradient takes no stroke.
+    const paired =
+      !blends && fill?.kind === 'fill' && fill.blendMode === 'Normal' && fill.alpha === alpha && (oneOperator || (alpha === 1 && sameShape(fill.shape, shape)));
     const stroke: PageStroke = {
       kind: 'stroke',
       chain,
@@ -329,6 +340,53 @@ export class PageReader {
     // A stroke whose pen every placement refuses is written nowhere, so its colorant is not checked against the others. One left out as off the canvas or nested too deep still is, as a fill is, since that is known only once its placement is built.
     const written = ink.kind === 'process' || this.matrices.some(matrix => typeof penUnder(stroke, matrix) !== 'string');
     return !written || this.identified(ink) ? stroke : SPOT_IDENTITY;
+  }
+
+  // What `sh` paints, or a fill in the colour of a shading pattern, as a gradient, its shading read once for every paint that shows it.
+  private gradient(paint: GeometryPaint, { transform, ...shown }: PaintShading): PageDraw | undefined {
+    const shape = shapeOf(paint);
+    // As for a fill: an operator without a path or segment paints nothing, and one whose path is not finite is reported by the walk's warnings.
+    if (paint.operation !== 'shading' && (shape === undefined || !shapeHasSegment(shape))) {
+      return undefined;
+    }
+    if (transform === undefined) {
+      return { kind: 'refused', construct: 'geometry-not-finite' };
+    }
+    const compositing = compositingOf(paint, this.pageGroup.knockout);
+    if ('construct' in compositing) {
+      return compositing;
+    }
+    // ISO 32000-1:2008, 8.6.7: a shading paints every colorant of its space, so it leaves the plates of the others alone where it overprints, which a gradient cannot.
+    if (paint.overprint) {
+      return { kind: 'refused', construct: 'overprint-mode' };
+    }
+    if (paint.alphaConstant <= 0) {
+      return undefined;
+    }
+    const chain = this.surroundingsOf(paint);
+    if (chain === 'deep') {
+      return DEEP_REFUSAL;
+    }
+    if (chain === undefined || 'construct' in chain) {
+      return chain;
+    }
+    const shading = this.shadings.read({ transform, ...shown });
+    if (typeof shading === 'string') {
+      return { kind: 'refused', construct: shading };
+    }
+    const { spot } = shading;
+    return spot === undefined || this.identified({ kind: 'spot', spot })
+      ? {
+          kind: 'gradient',
+          chain,
+          shape,
+          shading,
+          transform,
+          approximations: this.blended(spot === undefined ? 'process' : 'spot', shading.approximations, paint),
+          overprint: false,
+          ...compositing,
+        }
+      : SPOT_IDENTITY;
   }
 
   // An image or image mask as a raster, read once for every paint that draws it. The walk qualifies no image's mark with its blend mode or transfer function, since it reads no colour, so the image's own are checked here.

@@ -23,7 +23,9 @@ const blended = (mode: string): Pick<Group, 'blendMode'> | null => (mode !== 'No
 export interface Paints {
   readonly outlines: () => ReadonlyArray<PathGeometry>;
   readonly dashLengths: number;
-  readonly itemsOf: (outlines: ReadonlyArray<PathGeometry>) => ReadonlyArray<PathItem | RasterItem>;
+  /** The most clipping groups of its own an item is a path in, none by default. */
+  readonly clips?: number;
+  readonly itemsOf: (outlines: ReadonlyArray<PathGeometry>) => ReadonlyArray<PathItem | RasterItem | ClipGroup>;
 }
 
 /** The items of one placement, nested in the groups and clipping groups they are drawn in, inside a clipping group of the box where `box` is given. */
@@ -69,13 +71,13 @@ export class PlacedTree {
   emit(
     { containers, levels }: Chain,
     kind: 'path' | 'raster',
-    { outlines: outlinesOf, dashLengths, itemsOf }: Paints,
+    { outlines: outlinesOf, dashLengths, clips = 0, itemsOf }: Paints,
     { alpha, blendMode }: Compositing,
   ): 'nesting-depth' | 'off-canvas' | undefined {
     const { root, inner, open, box, points } = this;
     const grouped = alpha < 1 || blendMode !== 'Normal';
     // A path is drawn inside one q of its own, and a raster inside two, its own and the image operator's.
-    if (this.base + levels + PAGE_NESTING[kind] + (grouped ? PAGE_NESTING.group : 0) > PAGE_NESTING.levels) {
+    if (this.base + levels + clips * PAGE_NESTING.clipGroup + PAGE_NESTING[kind] + (grouped ? PAGE_NESTING.group : 0) > PAGE_NESTING.levels) {
       return 'nesting-depth';
     }
     const outlines = outlinesOf();

@@ -92,7 +92,8 @@ const SQUARE = '0 0 10 10 re f';
 const SQUARE_ITEM: PathItem = { kind: 'path', geometry: rectangle(0, 0, 10, 10), fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } };
 const HELVETICA = '/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>';
 const CMYK_FUNCTION = '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0 0 1]/N 1>>';
-const AXIAL = `<</ShadingType 2/ColorSpace/DeviceCMYK/Coords[0 0 10 0]/Function ${CMYK_FUNCTION}>>`;
+// A radial shading between circles around two centres, which no gradient of the model holds.
+const FOCAL = `<</ShadingType 3/ColorSpace/DeviceCMYK/Coords[4 5 0 5 5 5]/Function ${CMYK_FUNCTION}>>`;
 const form = (group: string, content: string): TestObject => ({
   number: 5,
   body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 50 50]${group}`, content),
@@ -181,16 +182,16 @@ const ROWS: ReadonlyArray<{
     },
   },
   {
-    case: 'a shading, against a fill',
+    case: 'a radial shading between circles around two centres, against a fill',
     construct: 'shading',
     converts: { content: `${CMYK} ${SQUARE}` },
-    refuses: { content: '/S sh', resources: `/Shading<</S ${AXIAL}>>` },
+    refuses: { content: '/S sh', resources: `/Shading<</S ${FOCAL}>>` },
   },
   {
-    case: 'a fill in a shading pattern, against one in DeviceCMYK',
+    case: 'a fill in a shading pattern of such circles, against one in DeviceCMYK',
     construct: 'shading',
     converts: { content: `${CMYK} ${SQUARE}` },
-    refuses: { content: `/Pattern cs /P scn ${SQUARE}`, resources: `/Pattern<</P<</PatternType 2/Shading ${AXIAL}>>>>` },
+    refuses: { content: `/Pattern cs /P scn ${SQUARE}`, resources: `/Pattern<</P<</PatternType 2/Shading ${FOCAL}>>>>` },
   },
   {
     case: 'a transfer function, against the Identity one',
@@ -637,7 +638,7 @@ describe('convertPageToItems', () => {
   });
 
   it('counts each construct over the page in the order first met', () => {
-    expect(convert({ content: `1 0 0 rg ${SQUARE} /S sh ${SQUARE} /S sh 1 0 0 rg ${SQUARE}`, resources: `/Shading<</S ${AXIAL}>>` }).placements).toStrictEqual([
+    expect(convert({ content: `1 0 0 rg ${SQUARE} /S sh ${SQUARE} /S sh 1 0 0 rg ${SQUARE}`, resources: `/Shading<</S ${FOCAL}>>` }).placements).toStrictEqual([
       {
         item: undefined,
         refused: [

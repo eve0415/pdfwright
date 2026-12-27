@@ -1,4 +1,5 @@
 import type { SpotColor } from '../model/illustratorDocument.ts';
+import type { RampFunction } from './colourRamp.ts';
 import type { Cmyk } from './colours.ts';
 import type {
   ImageRows,
@@ -72,6 +73,22 @@ class TintTransform {
 
 const FUNCTION_TYPE = pdfName('FunctionType').bytes;
 const FUNCTIONS = pdfName('Functions').bytes;
+const DOMAIN = pdfName('Domain').bytes;
+const BOUNDS = pdfName('Bounds').bytes;
+const ENCODE = pdfName('Encode').bytes;
+// The parts a shading's colours are evaluated in between two breaks: of exponential functions, and where a function is a table or a program, whose own bends are not looked for.
+const SMOOTH_PARTS = 64;
+const TABLED_PARTS = 256;
+// The most functions a shading's Function may reach, each counted wherever a stitching function names it.
+const MAX_FUNCTION_NODES = 4096;
+
+// What a shading's functions are made of: where they can break, how many they are, and whether one is a table or a program.
+interface FunctionShape {
+  readonly breaks: Array<number>;
+  nodes: number;
+  tabled: boolean;
+}
+
 // What each function object an evaluation may reach counts besides the decoded bytes of its stream.
 const FUNCTION_WEIGHT = 64;
 // What each decoded byte of a calculator program (ISO 32000-1:2008, 7.10.5) counts besides itself while the call holds the program read into words: 36, above the 31.8 bytes of heap a byte of the densest program, procedures nested 15 deep in `{{}if}if` chains, and the 28 of repeated `{}if`, took on Node 26 with its data excluded, measured as heap used after a forced collection with 200 programs of each of 13,323 and 13,331 bytes kept.
@@ -170,7 +187,7 @@ export class ImageReads {
   }
 
   // The object a reference in a function graph names, with a stream's data decoded and counted, fetched once for the call, as is the error its fetch throws.
-  private object(item: PdfDirectObject): PdfObject {
+  private object(item: PdfDirectObject | PdfObject): PdfObject {
     if (item.kind !== 'reference') {
       return item;
     }
@@ -214,6 +231,59 @@ export class ImageReads {
       this.weights.set(key, weight);
     }
     return weight;
+  }
+
+  /** The colours of a shading along t, from its Function entry, one function of `components` outputs or an array of `components` functions of one (ISO 32000-1:2008, 8.7.4.5.3, Table 80), each evaluation counted as a tint transform's; undefined where the functions give other than `components` outputs or are more than 4,096. */
+  shadingFunction(value: ReadonlyPdfDirectObject, components: number): RampFunction | undefined {
+    const owned = ownedCopy(value);
+    const given = this.object(owned);
+    const entries = given.kind === 'array' ? given.items : [owned];
+    if (entries.length !== (given.kind === 'array' ? components : 1)) {
+      return undefined;
+    }
+    const functions = entries.map(entry => ({ evaluate: this.reader(entry), weight: this.weight(entry) }));
+    const shape: FunctionShape = { breaks: [], nodes: 0, tabled: false };
+    for (const entry of entries) {
+      this.breaksOf(entry, place => place, shape);
+    }
+    const at = (t: number): ReadonlyArray<number> => functions.flatMap(({ evaluate, weight }) => this.evaluate(evaluate, weight, t));
+    return shape.nodes > MAX_FUNCTION_NODES || at(0).length !== components
+      ? undefined
+      : { at, breaks: shape.breaks, parts: shape.tabled ? TABLED_PARTS : SMOOTH_PARTS };
+  }
+
+  // Adds the inputs at which the function `value` can jump or bend, mapped by `outward` to t: the ends of its Domain, to which an input outside is clipped, and the Bounds of a stitching function with those of the subfunctions between them (ISO 32000-1:2008, 7.10.1 and 7.10.4). Called once the reader has built the function.
+  private breaksOf(value: PdfDirectObject | PdfObject, outward: (place: number) => number, shape: FunctionShape): void {
+    shape.nodes++;
+    const object = this.object(value);
+    const dictionary = object.kind === 'stream' ? object.dictionary : object.kind === 'dictionary' ? object.entries : undefined;
+    const items = (name: Uint8Array): ReadonlyArray<PdfObject> => {
+      const entry = dictionary?.get(name);
+      const array = entry === undefined ? undefined : this.object(entry);
+      return array?.kind === 'array' ? array.items.map(item => this.object(item)) : [];
+    };
+    const numbers = (name: Uint8Array): ReadonlyArray<number> => items(name).map(item => numberOf(item) ?? 0);
+    const type = dictionary?.get(FUNCTION_TYPE);
+    const kind = type === undefined ? undefined : numberOf(this.object(type));
+    const [low = 0, high = 1] = numbers(DOMAIN);
+    shape.breaks.push(outward(low), outward(high));
+    shape.tabled ||= kind !== 2 && kind !== 3;
+    if (kind !== 3) {
+      return;
+    }
+    const places = [low, ...numbers(BOUNDS), high];
+    const encode = numbers(ENCODE);
+    for (const [index, item] of items(FUNCTIONS).entries()) {
+      if (shape.nodes > MAX_FUNCTION_NODES) {
+        return;
+      }
+      const [from = 0, to = 0] = places.slice(index, index + 2);
+      const [first = 0, last = 0] = encode.slice(index * 2, index * 2 + 2);
+      // Only the inputs the interval is encoded to are reached; at others there is no break.
+      const inside = (place: number): number =>
+        first !== last && (place - first) * (place - last) <= 0 ? outward(from + ((place - first) * (to - from)) / (last - first)) : outward(from);
+      this.breaksOf(item, inside, shape);
+    }
   }
 
   // The tint transform `value` in the alternate space `family`, kept by its object where it is one, and otherwise by `space`, the reference of the colour space it is in, where there is one.
@@ -294,14 +364,21 @@ export const nameOf = (value: ReadonlyPdfObjectWithoutData | undefined): string 
 const itemsOf = (document: LoadedDocument, value: ReadonlyPdfObjectWithoutData | undefined): ReadonlyArray<ReadonlyPdfObjectWithoutData | undefined> =>
   value?.kind === 'array' ? value.items.map(item => resolve(document, item)) : [];
 
+/** The numbers of an array, undefined where the value is none or holds anything else. */
+export const numbersOf = (document: LoadedDocument, value: ReadonlyPdfDirectObject | undefined): ReadonlyArray<number> | undefined => {
+  const array = resolve(document, value);
+  const numbers = itemsOf(document, array).map(item => numberOf(item));
+  return array?.kind === 'array' && numbers.every(number => number !== undefined) ? numbers : undefined;
+};
+
 const refusedFilter = (document: LoadedDocument, dictionary: ReadonlyPdfDictionary): boolean => {
   const filter = resolve(document, dictionary.get(FILTER));
   const names = filter?.kind === 'array' ? itemsOf(document, filter).map(nameOf) : [nameOf(filter)];
   return names.some(name => name !== undefined && REFUSED_FILTERS.has(name));
 };
 
-// How the components of a colour space become the model's samples, read from the image dictionary before any sample is.
-type Model =
+/** How the components of a colour space become the colours the model holds. */
+export type Model =
   | { readonly kind: 'cmyk'; readonly icc: boolean }
   | { readonly kind: 'indexed'; readonly icc: boolean; readonly hival: number; readonly lookup: Uint8Array }
   | { readonly kind: 'spot'; readonly spot: SpotColor; readonly transform: TintTransform };
@@ -331,8 +408,8 @@ const alternateOf = (family: string, outputs: ReadonlyArray<number>): Cmyk | und
     outputs.map(component => Math.min(1, Math.max(0, component))),
   );
 
-// The model of the colour space `entry`, the image's ColorSpace entry.
-const modelOf = (document: LoadedDocument, reads: ImageReads, entry: ReadonlyPdfDirectObject | undefined): Model | ImageRefusal => {
+/** The model of the colour space `entry`, the ColorSpace entry of an image or a shading. */
+export const modelOf = (document: LoadedDocument, reads: ImageReads, entry: ReadonlyPdfDirectObject | undefined): Model | ImageRefusal => {
   const space = resolve(document, entry);
   const cmyk = cmykSpace(document, space);
   if (cmyk !== undefined) {

@@ -14,9 +14,8 @@ import { pageColorantBytes, spotNameKey } from './model/spotName.ts';
 import { rasterVanishesOnPage, vanishesOnPage } from './model/validateDocument.ts';
 import { writeNative, writeNativeRuns } from './native/writeNative.ts';
 import { drawPage } from './page/drawPage.ts';
-import { measureItems } from './page/pageItems.ts';
 import { refuseDeepItems } from './page/pageNesting.ts';
-import { rampVanishes } from './page/pageRamp.ts';
+import { clipVanishes, rampVanishes } from './page/pageRamp.ts';
 import { compositesNeutrally } from './syntax/blendModeCodes.ts';
 
 const checkFractionDigits = (fractionDigits: number | undefined): void => {
@@ -83,9 +82,7 @@ const checkPageGradient = (item: PathItem, gradient: Gradient, fractionDigits: n
   if (rampVanishes(gradient, fractionDigits)) {
     throw new IllustratorValidationError('the ends of a gradient must differ at fractionDigits', 'illustrator-model');
   }
-  // 8.7.4.2: the shading paints the area of the clip, which has none where the path is written as a line along an axis.
-  const [, written] = measureItems([item], fractionDigits)[0]?.marks[0] ?? [];
-  if (written === undefined || written.bounds.minX === written.bounds.maxX || written.bounds.minY === written.bounds.maxY) {
+  if (clipVanishes(item, fractionDigits)) {
     throw new IllustratorValidationError('a gradient-filled path must have area at fractionDigits', 'illustrator-model');
   }
 };

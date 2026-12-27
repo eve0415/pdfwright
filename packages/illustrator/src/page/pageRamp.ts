@@ -1,6 +1,8 @@
-import type { Coordinate, Gradient, GradientStop } from '../model/illustratorDocument.ts';
+import type { Coordinate, Gradient, GradientStop, PathItem } from '../model/illustratorDocument.ts';
 
 import { coordinateNumber, writtenNumber } from '../geometry/coordinateNumber.ts';
+
+import { measureItems } from './pageItems.ts';
 
 type Place = readonly [Coordinate, Coordinate];
 type Circle = readonly [Coordinate, Coordinate, Coordinate];
@@ -42,6 +44,12 @@ export const pageRamp = ({ shape, stops }: Gradient): PageRamp => {
     end: [x1 + 2 * dx, y1 + 2 * dy],
     stops: stops.map(stop => ({ ...stop, offset: (1 + stop.offset) / 4 })),
   };
+};
+
+/** Whether a path is a line along an axis, or a point, as the page writes it, a clip of which leaves a shading nothing to paint (ISO 32000-1:2008, 8.7.4.2). */
+export const clipVanishes = (item: PathItem, fractionDigits: number): boolean => {
+  const [, written] = measureItems([item], fractionDigits)[0]?.marks[0] ?? [];
+  return written === undefined || written.bounds.minX === written.bounds.maxX || written.bounds.minY === written.bounds.maxY;
 };
 
 /** Whether the ends of a gradient are one place as the page writes them, between which a shading paints nothing (ISO 32000-1:2008, 8.7.4.5.3 and 8.7.4.5.4). */
