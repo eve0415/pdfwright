@@ -2,9 +2,11 @@ import type {
   Coordinate,
   Gradient,
   GradientStopColor,
+  Group,
   IllustratorDocument,
   Item,
   Layer,
+  PageText,
   Paint,
   PathGeometry,
   PathItem,
@@ -18,9 +20,11 @@ import type { RasterPlaneStore } from '../model/rasterPlanes.ts';
 import type { NativeCompatibility } from '../native/nativeCompatibility.ts';
 import type {
   ContentBuilder,
+  OpenTypeFont,
   PageOptions,
   PathBuilder,
   PdfDocument,
+  PdfFont,
   PdfImage,
   PdfOptionalContentGroup,
   PdfPage,
@@ -30,7 +34,7 @@ import type {
   ShadingStop,
 } from '@pdfwright/core';
 
-import { UnsupportedFeatureError, add, cmyk, pt, rect, rgb, subtract } from '@pdfwright/core';
+import { UnsupportedFeatureError, add, cmyk, embedFont, pt, rect, rgb, subtract } from '@pdfwright/core';
 import { isUint8Array } from '@pdfwright/core/codec';
 
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
@@ -72,6 +76,8 @@ interface PageResources {
   readonly images: Map<RasterItem, PdfImage> | undefined;
   /** The shading of each gradient drawn so far, which every page shares. */
   readonly shadings: Map<Gradient, PdfShading>;
+  /** Each font of page text embedded so far, which every page shares. */
+  readonly fonts: Map<OpenTypeFont, PdfFont>;
 }
 
 const number = coordinateNumber;
@@ -136,6 +142,22 @@ const shadingOf = (gradient: Gradient, { document, separation, shadings }: PageR
   return shading;
 };
 
+const setPaint = (content: ContentBuilder, separation: Separations, paint: Paint, channel: 'fill' | 'stroke'): void => {
+  const color = paint.kind === 'process' ? cmyk(...paint.cmyk) : paint.kind === 'spot' ? separation.spot(paint.spot) : separation.registration();
+  const tint = paint.kind === 'process' ? undefined : (paint.tint ?? 1);
+  if (channel === 'fill') {
+    if (tint === undefined) {
+      content.fillColor(color);
+    } else {
+      content.fillColor(color, tint);
+    }
+  } else if (tint === undefined) {
+    content.strokeColor(color);
+  } else {
+    content.strokeColor(color, tint);
+  }
+};
+
 const drawPath = (content: ContentBuilder, item: PathItem, resources: PageResources): void => {
   const { separation } = resources;
   const fillPaint = item.fill?.paint;
@@ -148,28 +170,13 @@ const drawPath = (content: ContentBuilder, item: PathItem, resources: PageResour
     content.restore();
     return;
   }
-  const setPaint = (paint: Paint, channel: 'fill' | 'stroke'): void => {
-    const color = paint.kind === 'process' ? cmyk(...paint.cmyk) : paint.kind === 'spot' ? separation.spot(paint.spot) : separation.registration();
-    const tint = paint.kind === 'process' ? undefined : (paint.tint ?? 1);
-    if (channel === 'fill') {
-      if (tint === undefined) {
-        content.fillColor(color);
-      } else {
-        content.fillColor(color, tint);
-      }
-    } else if (tint === undefined) {
-      content.strokeColor(color);
-    } else {
-      content.strokeColor(color, tint);
-    }
-  };
   content.save();
   content.graphicsState({ overprintFill: item.fill?.overprint ?? false, overprintStroke: item.stroke?.overprint ?? false, overprintMode: 1 });
   if (fillPaint !== undefined) {
-    setPaint(fillPaint, 'fill');
+    setPaint(content, separation, fillPaint, 'fill');
   }
   if (item.stroke !== undefined) {
-    setPaint(item.stroke.paint, 'stroke');
+    setPaint(content, separation, item.stroke.paint, 'stroke');
     content.lineWidth(item.stroke.width);
     drawStrokeStyle(content, item.stroke);
   }
@@ -246,6 +253,34 @@ const drawRaster = (content: ContentBuilder, item: RasterItem, resources: PageRe
   content.restore();
 };
 
+// ISO 32000-1:2008, 9.3.6, Table 106: text rendering mode 0 fills the glyphs, as the paths they stand for are filled.
+const drawText = (
+  content: ContentBuilder,
+  { items }: Group,
+  { text, font, fontSize, matrix, characterSpacing = 0 }: PageText,
+  resources: PageResources,
+): void => {
+  const [outline] = items;
+  const fill = outline?.kind === 'path' ? outline.fill : undefined;
+  if (fill === undefined || fill.paint.kind === 'gradient') {
+    throw new UnsupportedFeatureError('page text without the fill of its outlines');
+  }
+  content.save();
+  content.graphicsState({ overprintFill: fill.overprint ?? false, overprintStroke: false, overprintMode: 1 });
+  setPaint(content, resources.separation, fill.paint, 'fill');
+  const handle = resources.fonts.get(font) ?? embedFont(resources.document, font);
+  resources.fonts.set(font, handle);
+  content.text(builder => {
+    builder.font(handle, fontSize);
+    builder.matrix(...matrix);
+    if (characterSpacing !== 0) {
+      builder.characterSpacing(characterSpacing);
+    }
+    builder.show(text);
+  });
+  content.restore();
+};
+
 const drawItem = (content: ContentBuilder, item: Item, resources: PageResources): void => {
   switch (item.kind) {
     case 'path': {
@@ -268,6 +303,10 @@ const drawItem = (content: ContentBuilder, item: Item, resources: PageResources)
       break;
     }
     case 'group': {
+      if (item.pageText !== undefined) {
+        drawText(content, item, item.pageText, resources);
+        break;
+      }
       const isolated = item.isolated === true;
       const options = isolated
         ? { bbox: resources.bbox, isolated: true, knockout: false, colorSpace: 'DeviceCMYK' as const }
@@ -345,6 +384,7 @@ export const drawPage = (
   const measured = several ? model.layers.map(layer => (layer.visible === false ? [] : measureItems(layer.items, fractionDigits))) : [];
   const images = several ? new Map<RasterItem, PdfImage>() : undefined;
   const shadings = new Map<Gradient, PdfShading>();
+  const fonts = new Map<OpenTypeFont, PdfFont>();
   const pages = boardPages(model, fractionDigits).map(({ x, y, width, height, mediaWidth, mediaHeight, move, frame }): PdfPage => {
     const mediaBox = rect(pt(0), pt(0), mediaWidth, mediaHeight);
     // The layers with only the items the page draws.
@@ -378,7 +418,7 @@ export const drawPage = (
       add(add(x, width), coordinateLength(right)),
       add(add(y, height), coordinateLength(top)),
     );
-    const resources: PageResources = { document, separation, planes, compatibility, bbox, images, shadings };
+    const resources: PageResources = { document, separation, planes, compatibility, bbox, images, shadings, fonts };
     pdfPage.draw(content => {
       content.transform(1, 0, 0, 1, move[0], move[1]);
       for (const [index, layer] of pageLayers.entries()) {

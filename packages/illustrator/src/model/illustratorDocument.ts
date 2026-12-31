@@ -1,4 +1,5 @@
-import type { GraphicsStateOptions, ImagePlane, Length, PdfDate } from '@pdfwright/core';
+import type { AffineMatrix } from '../geometry/transform.ts';
+import type { GraphicsStateOptions, ImagePlane, Length, OpenTypeFont, PdfDate } from '@pdfwright/core';
 
 /** A distance in points, as a number or an exact rational length. */
 export type Coordinate = number | Length;
@@ -294,4 +295,21 @@ export interface Group<Samples extends RasterSamples = RasterSamples> {
    */
   readonly blendMode?: NonNullable<GraphicsStateOptions['blendMode']>;
   readonly items: ReadonlyArray<Item<Samples>>;
+  /**
+   * Live text the drawn page shows in place of `items`, for a program that reads the page's text; the native copy, which holds no text, keeps `items`, which should be the outlines of the same glyphs, as `outlineText` makes them, and which alone decide the pages and bounds the group has.
+   * The text is painted in the fill of `items`, so each of them must be a path with the same process, spot or registration fill, and no stroke; the group must be opaque, not isolated and `'Normal'`. `readIllustratorPdf` reads the native copy, so it returns the group without its text, and `attachIllustratorData` draws no page, so it ignores the text.
+   */
+  readonly pageText?: PageText;
+}
+
+/** One horizontal line of text, shown as `show` of `@pdfwright/core` shows it. */
+export interface PageText {
+  readonly text: string;
+  readonly font: OpenTypeFont;
+  /** In points, above 0. */
+  readonly fontSize: number;
+  /** Maps the line's space, in points with y up and the line's origin at 0 0, to model coordinates, as the matrix of `outlineText` does. */
+  readonly matrix: AffineMatrix;
+  /** Added after each character, in points of the line's space; 0 by default. */
+  readonly characterSpacing?: number;
 }

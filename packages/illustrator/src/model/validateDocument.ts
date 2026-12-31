@@ -1,8 +1,10 @@
 import type {
   Coordinate,
   GradientPaint,
+  Group,
   IllustratorDocument,
   Item,
+  PageText,
   Paint,
   PathGeometry,
   PathItem,
@@ -22,6 +24,7 @@ import { isUint8Array } from '@pdfwright/core/codec';
 
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
 import { IllustratorValidationError } from '../error/illustratorValidationError.ts';
+import { matrixOf } from '../error/optionChecks.ts';
 import { coordinateLength, coordinateNumber, writtenNumber } from '../geometry/coordinateNumber.ts';
 import { matrixCorners, singularMatrix } from '../geometry/rasterMatrix.ts';
 import { isCodedBlendMode, isUnconfirmedBlendMode } from '../syntax/blendModeCodes.ts';
@@ -763,6 +766,34 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       }
     }
   };
+  const checkPageText = ({ items: outlines, opacity = 1, isolated = false, blendMode = 'Normal' }: Group, text: PageText): void => {
+    knownFields(text, ['text', 'font', 'fontSize', 'matrix', 'characterSpacing'], 'page text');
+    if (opacity !== 1 || isolated || blendMode !== 'Normal') {
+      throw new IllustratorValidationError('a group with page text must be opaque, not isolated and Normal', 'illustrator-model');
+    }
+    const fills = outlines.map(item => (item.kind === 'path' && item.stroke === undefined ? item.fill : undefined));
+    if (
+      new Set(fills.map(fill => (fill === undefined || fill.paint.kind === 'gradient' ? undefined : JSON.stringify(fill)))).size !== 1 ||
+      fills[0] === undefined
+    ) {
+      throw new IllustratorValidationError('the items under page text must be paths with one fill and no stroke', 'illustrator-model');
+    }
+    const {
+      text: characters,
+      fontSize,
+      characterSpacing = 0,
+    }: { readonly text: unknown; readonly fontSize: unknown; readonly characterSpacing?: unknown } = text;
+    if (typeof characters !== 'string' || characters === '') {
+      throw new IllustratorValidationError('page text must be a string that is not empty', 'illustrator-model');
+    }
+    if (typeof fontSize !== 'number' || !Number.isFinite(fontSize) || fontSize <= 0) {
+      throw new IllustratorValidationError('the font size of page text must be a finite number above 0', 'illustrator-model');
+    }
+    if (typeof characterSpacing !== 'number' || !Number.isFinite(characterSpacing)) {
+      throw new IllustratorValidationError('the character spacing of page text must be a finite number', 'illustrator-model');
+    }
+    matrixOf(text.matrix, 'the matrix of page text', 'writeIllustratorPdf');
+  };
   const items = (values: ReadonlyArray<Item>, depth: number): void => {
     if (depth > GROUP_NESTING_LIMIT) {
       throw new IllustratorValidationError(`group nesting cannot exceed ${String(GROUP_NESTING_LIMIT)} levels`, 'illustrator-model');
@@ -802,7 +833,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
           break;
         }
         case 'group': {
-          knownFields(item, ['kind', 'locked', 'opacity', 'isolated', 'blendMode', 'items'], 'group');
+          knownFields(item, ['kind', 'locked', 'opacity', 'isolated', 'blendMode', 'items', 'pageText'], 'group');
           optionalBoolean(item.locked, 'group locked');
           checkBlendMode(item.blendMode);
           // An empty array, not a missing one, which `items` refuses.
@@ -814,6 +845,9 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
           }
           optionalBoolean(item.isolated, 'group isolated');
           items(item.items, depth + 1);
+          if (item.pageText !== undefined) {
+            checkPageText(item, item.pageText);
+          }
           break;
         }
         default: {
