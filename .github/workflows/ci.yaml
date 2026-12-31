@@ -16,7 +16,7 @@ concurrency:
 jobs:
   lint:
     name: Lint
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 10
     permissions:
       contents: read
@@ -46,7 +46,7 @@ jobs:
 
   build:
     name: Build
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 10
     permissions:
       contents: read
@@ -70,7 +70,7 @@ jobs:
 
   test:
     name: Test (${{ matrix.runtime }})
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 40
     permissions:
       contents: read
@@ -99,7 +99,7 @@ jobs:
         with:
           cache: true
 
-      # ubuntu-24.04-arm ships neither Chromium nor the shared libraries it links against.
+      # ubuntu-26.04-arm ships neither Chromium nor the shared libraries it links against.
       - name: Install Playwright's system dependencies
         if: matrix.runtime == 'browser'
         run: pnpm exec playwright install-deps chromium
@@ -113,7 +113,7 @@ jobs:
 
   oracle:
     name: Oracle
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 20
     container:
       image: mcr.microsoft.com/devcontainers/typescript-node:5.2.7-26-trixie@sha256:fa6520fb01b8971e78312715c39672e7299f6abdb040e4b444b42ea0b7cd44d9
@@ -152,7 +152,7 @@ jobs:
 
   workflows:
     name: Workflows
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 10
     permissions:
       contents: read
@@ -164,7 +164,7 @@ jobs:
           persist-credentials: false
 
       - name: Install zizmor
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: zizmor@1.33.1
 
@@ -202,7 +202,7 @@ jobs:
   # The single required check: it fails when any job it needs failed or was cancelled.
   ci:
     name: CI
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 5
     if: always()
     needs:
