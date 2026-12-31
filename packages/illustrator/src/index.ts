@@ -45,6 +45,7 @@ export type {
   LineCap,
   LineJoin,
   ObjectTransparency,
+  PageText,
   Paint,
   PathGeometry,
   PathItem,

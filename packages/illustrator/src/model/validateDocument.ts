@@ -1,8 +1,10 @@
 import type {
   Coordinate,
   GradientPaint,
+  Group,
   IllustratorDocument,
   Item,
+  PageText,
   Paint,
   PathGeometry,
   PathItem,
@@ -22,6 +24,7 @@ import { isUint8Array } from '@pdfwright/core/codec';
 
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
 import { IllustratorValidationError } from '../error/illustratorValidationError.ts';
+import { matrixOf } from '../error/optionChecks.ts';
 import { coordinateLength, coordinateNumber, writtenNumber } from '../geometry/coordinateNumber.ts';
 import { matrixCorners, singularMatrix } from '../geometry/rasterMatrix.ts';
 import { isCodedBlendMode, isUnconfirmedBlendMode } from '../syntax/blendModeCodes.ts';
@@ -63,6 +66,17 @@ export const rasterVanishesOnPage = ({ bounds, matrix }: RasterItem, fractionDig
   return matrix === undefined
     ? vanishesOnPage(bounds.width, fractionDigits) || vanishesOnPage(bounds.height, fractionDigits)
     : singularMatrix([written(matrix[0]), written(matrix[1]), written(matrix[2]), written(matrix[3])]);
+};
+
+// What tells one solid fill from another, or undefined for none and for a gradient.
+const solidKey = (fill: PathItem['fill']): string | undefined => {
+  if (fill === undefined || fill.paint.kind === 'gradient') {
+    return undefined;
+  }
+  const { paint, overprint = false } = fill;
+  // A name has one definition in a document.
+  const color = paint.kind === 'process' ? paint.cmyk : [paint.kind === 'spot' ? paint.spot.name : '', paint.tint ?? 1];
+  return JSON.stringify([paint.kind, overprint, color]);
 };
 
 // Whether the native copy can write a number, whose whole part it holds to 15 significant digits.
@@ -763,6 +777,39 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       }
     }
   };
+  const checkPageText = ({ items: outlines, opacity = 1, isolated = false, blendMode = 'Normal' }: Group, text: PageText): void => {
+    knownFields(text, ['text', 'font', 'fontSize', 'matrix', 'characterSpacing'], 'page text');
+    if (opacity !== 1 || isolated || blendMode !== 'Normal') {
+      throw new IllustratorValidationError('a group with page text must be opaque, not isolated and Normal', 'illustrator-model');
+    }
+    const fills = new Set(outlines.map(item => (item.kind === 'path' && item.stroke === undefined ? solidKey(item.fill) : undefined)));
+    if (fills.size !== 1 || fills.has(undefined)) {
+      throw new IllustratorValidationError('the items under page text must be paths with one fill and no stroke', 'illustrator-model');
+    }
+    const {
+      text: characters,
+      font,
+      fontSize,
+      characterSpacing = 0,
+    }: { readonly text: unknown; readonly font: unknown; readonly fontSize: unknown; readonly characterSpacing?: unknown } = text;
+    if (typeof characters !== 'string' || characters === '') {
+      throw new IllustratorValidationError('page text must be a string that is not empty', 'illustrator-model');
+    }
+    if (typeof font !== 'object' || font === null) {
+      throw new IllustratorValidationError('page text must have a font of parseOpenTypeFont', 'illustrator-model');
+    }
+    if (typeof fontSize !== 'number' || !Number.isFinite(fontSize) || fontSize <= 0 || writtenNumber(fontSize, fractionDigits) === 0) {
+      throw new IllustratorValidationError('the font size of page text must be a finite number above 0, also as the page writes it', 'illustrator-model');
+    }
+    if (typeof characterSpacing !== 'number' || !Number.isFinite(characterSpacing)) {
+      throw new IllustratorValidationError('the character spacing of page text must be a finite number', 'illustrator-model');
+    }
+    const [a, b, c, d] = matrixOf(text.matrix, 'the matrix of page text', 'writeIllustratorPdf');
+    const written = (entry: number): number => writtenNumber(entry, fractionDigits);
+    if (singularMatrix([written(a), written(b), written(c), written(d)])) {
+      throw new IllustratorValidationError('the matrix of page text must have area as the page writes it', 'illustrator-model');
+    }
+  };
   const items = (values: ReadonlyArray<Item>, depth: number): void => {
     if (depth > GROUP_NESTING_LIMIT) {
       throw new IllustratorValidationError(`group nesting cannot exceed ${String(GROUP_NESTING_LIMIT)} levels`, 'illustrator-model');
@@ -802,7 +849,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
           break;
         }
         case 'group': {
-          knownFields(item, ['kind', 'locked', 'opacity', 'isolated', 'blendMode', 'items'], 'group');
+          knownFields(item, ['kind', 'locked', 'opacity', 'isolated', 'blendMode', 'items', 'pageText'], 'group');
           optionalBoolean(item.locked, 'group locked');
           checkBlendMode(item.blendMode);
           // An empty array, not a missing one, which `items` refuses.
@@ -814,6 +861,9 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
           }
           optionalBoolean(item.isolated, 'group isolated');
           items(item.items, depth + 1);
+          if (item.pageText !== undefined) {
+            checkPageText(item, item.pageText);
+          }
           break;
         }
         default: {
