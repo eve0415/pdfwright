@@ -68,6 +68,17 @@ export const rasterVanishesOnPage = ({ bounds, matrix }: RasterItem, fractionDig
     : singularMatrix([written(matrix[0]), written(matrix[1]), written(matrix[2]), written(matrix[3])]);
 };
 
+// What tells one solid fill from another, or undefined for none and for a gradient.
+const solidKey = (fill: PathItem['fill']): string | undefined => {
+  if (fill === undefined || fill.paint.kind === 'gradient') {
+    return undefined;
+  }
+  const { paint, overprint = false } = fill;
+  // A name has one definition in a document.
+  const color = paint.kind === 'process' ? paint.cmyk : [paint.kind === 'spot' ? paint.spot.name : '', paint.tint ?? 1];
+  return JSON.stringify([paint.kind, overprint, color]);
+};
+
 // Whether the native copy can write a number, whose whole part it holds to 15 significant digits.
 const fitsNative = (value: Coordinate): boolean => {
   try {
@@ -771,28 +782,33 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     if (opacity !== 1 || isolated || blendMode !== 'Normal') {
       throw new IllustratorValidationError('a group with page text must be opaque, not isolated and Normal', 'illustrator-model');
     }
-    const fills = outlines.map(item => (item.kind === 'path' && item.stroke === undefined ? item.fill : undefined));
-    if (
-      new Set(fills.map(fill => (fill === undefined || fill.paint.kind === 'gradient' ? undefined : JSON.stringify(fill)))).size !== 1 ||
-      fills[0] === undefined
-    ) {
+    const fills = new Set(outlines.map(item => (item.kind === 'path' && item.stroke === undefined ? solidKey(item.fill) : undefined)));
+    if (fills.size !== 1 || fills.has(undefined)) {
       throw new IllustratorValidationError('the items under page text must be paths with one fill and no stroke', 'illustrator-model');
     }
     const {
       text: characters,
+      font,
       fontSize,
       characterSpacing = 0,
-    }: { readonly text: unknown; readonly fontSize: unknown; readonly characterSpacing?: unknown } = text;
+    }: { readonly text: unknown; readonly font: unknown; readonly fontSize: unknown; readonly characterSpacing?: unknown } = text;
     if (typeof characters !== 'string' || characters === '') {
       throw new IllustratorValidationError('page text must be a string that is not empty', 'illustrator-model');
     }
-    if (typeof fontSize !== 'number' || !Number.isFinite(fontSize) || fontSize <= 0) {
-      throw new IllustratorValidationError('the font size of page text must be a finite number above 0', 'illustrator-model');
+    if (typeof font !== 'object' || font === null) {
+      throw new IllustratorValidationError('page text must have a font of parseOpenTypeFont', 'illustrator-model');
+    }
+    if (typeof fontSize !== 'number' || !Number.isFinite(fontSize) || fontSize <= 0 || writtenNumber(fontSize, fractionDigits) === 0) {
+      throw new IllustratorValidationError('the font size of page text must be a finite number above 0, also as the page writes it', 'illustrator-model');
     }
     if (typeof characterSpacing !== 'number' || !Number.isFinite(characterSpacing)) {
       throw new IllustratorValidationError('the character spacing of page text must be a finite number', 'illustrator-model');
     }
-    matrixOf(text.matrix, 'the matrix of page text', 'writeIllustratorPdf');
+    const [a, b, c, d] = matrixOf(text.matrix, 'the matrix of page text', 'writeIllustratorPdf');
+    const written = (entry: number): number => writtenNumber(entry, fractionDigits);
+    if (singularMatrix([written(a), written(b), written(c), written(d)])) {
+      throw new IllustratorValidationError('the matrix of page text must have area as the page writes it', 'illustrator-model');
+    }
   };
   const items = (values: ReadonlyArray<Item>, depth: number): void => {
     if (depth > GROUP_NESTING_LIMIT) {

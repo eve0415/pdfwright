@@ -1,4 +1,4 @@
-import type { Group, IllustratorDocument, Item, PageText } from '../model/illustratorDocument.ts';
+import type { GradientPaint, Group, IllustratorDocument, Item, PageText } from '../model/illustratorDocument.ts';
 
 import { loadDocument, pdfDate } from '@pdfwright/core';
 import { extractText, listFonts } from '@pdfwright/core/inspect';
@@ -12,6 +12,16 @@ import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 const FONT = labelTrueType();
 const FILL = { paint: { kind: 'process', cmyk: [0.2, 0.9, 0.4, 0.1] } } as const;
+const GRADIENT = {
+  kind: 'gradient',
+  gradient: {
+    shape: { kind: 'linear', start: [0, 0], end: [100, 0] },
+    stops: [
+      { offset: 0, midpoint: 0.5, color: FILL.paint },
+      { offset: 1, color: { kind: 'process', cmyk: [0, 0, 0, 1] } },
+    ],
+  },
+} as const satisfies GradientPaint;
 const LINE = { text: 'xol', font: FONT, fontSize: 64, matrix: [1, 0, 0, 1, 20, 30] } as const satisfies PageText;
 
 const outlinesOf = ({ text, font, fontSize, matrix }: PageText): Group => {
@@ -68,6 +78,20 @@ describe('live text in place of a group', () => {
     expect(listFonts(loadDocument(bytes)).fonts).toHaveLength(1);
   });
 
+  it('takes the same fill said in another way', () => {
+    const [head, ...others] = outlinesOf(LINE).items;
+    if (head?.kind !== 'path') {
+      throw new Error('the line has no outline');
+    }
+    const said = { ...head, fill: { overprint: false, paint: { cmyk: FILL.paint.cmyk, kind: 'process' } } } as const satisfies Item;
+    expect(glyphsOn(write([{ ...labelOf(LINE), items: [said, ...others] }]))).toHaveLength(3);
+  });
+
+  it('counts one level for the text, and none for the outlines it stands for', () => {
+    const nested = Array.from({ length: 8 }).reduce<Item>(item => ({ kind: 'group', items: [item] }), labelOf(LINE));
+    expect(glyphsOn(write([nested]))).toHaveLength(3);
+  });
+
   const { items } = outlinesOf(LINE);
   const [first, ...rest] = items;
   it.each([
@@ -79,6 +103,11 @@ describe('live text in place of a group', () => {
     { case: 'a group among the items', group: { items: [{ kind: 'group', items }] } },
     { case: 'no characters', group: { pageText: { ...LINE, text: '' } } },
     { case: 'a font size of 0', group: { pageText: { ...LINE, fontSize: 0 } } },
+    { case: 'a gradient', group: { items: [{ ...first, fill: { paint: GRADIENT } }] } },
+    { case: 'overprint on one alone', group: { items: [{ ...first, fill: { ...FILL, overprint: true } }, ...rest] } },
+    { case: 'no font', group: { pageText: { ...LINE, font: undefined } } },
+    { case: 'a font size the page writes as 0', group: { pageText: { ...LINE, fontSize: 1e-11, matrix: [1e12, 0, 0, 1e12, 0, 0] } } },
+    { case: 'a matrix the page writes without area', group: { pageText: { ...LINE, matrix: [1e-11, 0, 0, 1e-11, 0, 0] } } },
     { case: 'an endless spacing', group: { pageText: { ...LINE, characterSpacing: Number.POSITIVE_INFINITY } } },
   ])('refuses $case', ({ group }) => {
     const item: unknown = { ...labelOf(LINE), ...group };

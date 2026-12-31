@@ -297,7 +297,7 @@ export interface Group<Samples extends RasterSamples = RasterSamples> {
   readonly items: ReadonlyArray<Item<Samples>>;
   /**
    * Live text the drawn page shows in place of `items`, for a program that reads the page's text; the native copy, which holds no text, keeps `items`, which should be the outlines of the same glyphs, as `outlineText` makes them, and which alone decide the pages and bounds the group has.
-   * The text is painted in the fill of `items`, so each of them must be a path with the same process, spot or registration fill, and no stroke; the group must be opaque, not isolated and `'Normal'`. `readIllustratorPdf` reads the native copy, so it returns the group without its text, and `attachIllustratorData` draws no page, so it ignores the text.
+   * The text is painted in the fill of `items`, so each of them must be a path with the same process, spot or registration fill, and no stroke; the group must be opaque, not isolated and `'Normal'`. `readIllustratorPdf` reads the native copy, so it returns the group without its text, and `attachIllustratorData` draws no page, so it leaves the text out.
    */
   readonly pageText?: PageText;
 }
