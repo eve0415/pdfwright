@@ -137,8 +137,8 @@ Publish packages with pnpm. npm ignores `publishConfig.exports` and would packag
 
 Both packages carry the same version and are released together by `.github/workflows/release.yaml`. CI stages them on npm through trusted publishing, and nothing is installable until a maintainer approves it with two-factor authentication.
 
-1. Set the new `version` in every `packages/*/package.json` in one pull request and merge it.
-2. Once CI has passed on that commit of `main`, push a signed tag of it: `git tag -s v0.1.0 -m v0.1.0 && git push origin v0.1.0`. The workflow refuses a tag that is unsigned, names another version, or points at a commit that is not on `main` or has not passed CI.
+1. Set the new `version` in every `packages/*/package.json` and commit it to `main`.
+2. Push a signed tag of that commit, together with it or later: `git tag -s v0.1.0 -m v0.1.0 && git push origin main v0.1.0`. The workflow waits for CI on the commit, and refuses a tag that is unsigned, names another version, or points at a commit that is not on `main` or has failed CI.
 3. Once the workflow has staged both packages, check that it ran for your tag, then run `pnpm stage approve`, which lists them and approves the chosen ones in dependency order.
 4. Publish the draft GitHub release.
 
