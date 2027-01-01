@@ -133,6 +133,19 @@ Publish packages with pnpm. npm ignores `publishConfig.exports` and would packag
 - **`.github/workflows/actions.lock` locks every action a workflow uses**, including the actions those actions call. After changing a `uses:` line, run `gh actions-lock --no-narrow` from the [gh-actions-lock](https://github.com/github/gh-actions-lock) extension and commit the lockfile with the workflow; without `--no-narrow` it rewrites the SHA pins to tags, which zizmor rejects. CI runs the same tool with `--verify`, from a release binary it checks against a SHA-256.
 - **The container image of the oracle job and the devcontainer is pinned to a digest** after its tag, the same in `.github/workflows/ci.yaml` and `.devcontainer/devcontainer.json`.
 
+## Releasing
+
+Both packages carry the same version and are released together by `.github/workflows/release.yaml`. CI stages them on npm through trusted publishing, and nothing is installable until a maintainer approves it with two-factor authentication.
+
+1. Set the new `version` in every `packages/*/package.json` in one pull request and merge it.
+2. Once CI has passed on that commit of `main`, push a signed tag of it: `git tag -s v0.1.0 -m v0.1.0 && git push origin v0.1.0`. The workflow refuses a tag that is unsigned, names another version, or points at a commit that is not on `main` or has not passed CI.
+3. Run `pnpm stage approve`, which lists the staged packages and approves the chosen ones in dependency order.
+4. Publish the draft GitHub release.
+
+Run the workflow by hand from the Actions tab to rehearse the build and the packing without staging anything. A version with a prerelease suffix, such as `0.2.0-beta.1`, is staged under the `next` tag. npm refuses to stage a version that is already staged, so reject it with `pnpm stage reject <stage-id>` before rerunning a failed release.
+
+The workflow's filename and its `release` environment are part of each package's trusted publisher on npm, so changing either breaks publishing until the trusted publisher is replaced.
+
 ## Commits
 
 Conventional commits (`feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `build`, `ci`, `chore`) with a lowercase imperative subject that names the change. One concern per commit, and a body of at most about three short lines: a small commit is one a reviewer can read whole and revert alone.
