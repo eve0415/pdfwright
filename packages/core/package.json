@@ -1,6 +1,6 @@
 {
   "name": "@pdfwright/core",
-  "version": "0.1.0",
+  "version": "0.0.0",
   "description": "The core package of pdfwright, a TypeScript PDF library for print production.",
   "keywords": [
     "cloudflare-workers",
