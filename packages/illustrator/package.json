@@ -2,7 +2,19 @@
   "name": "@pdfwright/illustrator",
   "version": "0.0.0",
   "description": "Write and read Illustrator-layered PDFs and convert PDF page artwork.",
+  "keywords": [
+    "illustrator",
+    "layers",
+    "pdf",
+    "prepress",
+    "print",
+    "spot-color",
+    "typescript"
+  ],
+  "homepage": "https://github.com/eve0415/pdfwright/tree/main/packages/illustrator#readme",
+  "bugs": "https://github.com/eve0415/pdfwright/issues",
   "license": "MIT OR Apache-2.0",
+  "author": "eve0415",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/eve0415/pdfwright.git",
@@ -25,7 +37,8 @@
         "types": "./dist/index.d.ts",
         "default": "./dist/index.js"
       }
-    }
+    },
+    "access": "public"
   },
   "scripts": {
     "build": "tsdown",

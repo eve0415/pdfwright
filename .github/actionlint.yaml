@@ -1,4 +1,9 @@
-# actionlint 1.7.12 does not know this GitHub-hosted label; remove this file once a release does.
+# actionlint 1.7.12 knows neither this GitHub-hosted label nor `cache-mode`; remove this file once a release knows both.
 self-hosted-runner:
   labels:
     - ubuntu-26.04-arm
+
+paths:
+  .github/workflows/release.yaml:
+    ignore:
+      - unexpected key "cache-mode"

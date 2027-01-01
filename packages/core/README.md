@@ -10,6 +10,8 @@ Type-checking against this package’s declarations requires TypeScript 5.7 or n
 
 See the [repository README](https://github.com/eve0415/pdfwright#readme) for usage and API details.
 
+npm shows only the first 64 KB of this README; read [all of it on GitHub](https://github.com/eve0415/pdfwright/blob/main/packages/core/README.md).
+
 ## Entries
 
 | Import from               | For                                                                                                                                   |
@@ -319,7 +321,7 @@ The components may be coded in one scan or in several, each scan holding one com
 
 A progressive frame's scans must follow T.81's progression, and a scan that breaks it is malformed: the Ss, Se, Ah and Al ranges of Table B.3; an AC scan of one component only and a band within DC or within AC (G.1.1.1.1); a component's first DC scan before its AC scans; one first scan (Ah 0) for each coefficient of each component; each refinement with Ah equal to the Al of the scan before it for every coefficient of its band and Al one less (G.1.1.1.2); a first DC scan for every component by the end of the image; and no change to a component's quantization table between its scans (B.2.4), where redefining a table with the same values is not a change. A DC first scan needs its DC Huffman table, an AC scan its AC table, and a DC refinement neither. AC scans and refinements may be left out, so a file that ends after its DC scans decodes to the coarser image. While rows are iterated, an EOB run that continues past a restart marker or the end of its scan (G.1.2.2), a run that passes the end of its band, a refinement coefficient of a size other than 1 (G.1.2.3), and a coefficient whose value falls outside the 16-bit range of the coefficient buffer are malformed.
 
-A JPEG image of a loaded document is read for its samples alone, so `renderPage`, `imageRows` and `convertToCmyk` accept some files that `decodeJpeg` refuses: one with a damaged ICC profile, with pad bits of 0 or stray bytes around its entropy-coded data, with segments after its last scan, or whose data ends early. [Rendering](../../docs/rendering.md#images) says what they give for each.
+A JPEG image of a loaded document is read for its samples alone, so `renderPage`, `imageRows` and `convertToCmyk` accept some files that `decodeJpeg` refuses: one with a damaged ICC profile, with pad bits of 0 or stray bytes around its entropy-coded data, with segments after its last scan, or whose data ends early. [Rendering](https://github.com/eve0415/pdfwright/blob/main/docs/rendering.md#images) says what they give for each.
 
 Pass `{ scale: 'eighth' }` to get ⌈frameWidth / 8⌉ × ⌈frameHeight / 8⌉ pixels. Each 8 × 8 block supplies one sample from its dequantized DC term divided by eight, level-shifted and clamped (T.81, A.3.3, F.2.1.4 and F.2.1.5). Component upsampling and colour conversion use the same rules at both scales. A sequential scan still reads its AC codes. A progressive frame decodes its DC first and refinement scans and walks the bytes of its AC scans. A buffered decode uses two bytes per padded block at eighth scale. The default is `scale: 'full'`.
 
@@ -974,7 +976,7 @@ Inside a text object only text methods, `fillColor`, `strokeColor` and `graphics
 
 Each `GlyphCluster` contains nonempty, well-formed UTF-16 `text` and a nonempty `glyphs` array. Each `PositionedGlyph` supplies `glyphId`, `xAdvance`, `yAdvance`, `xOffset` and `yOffset`. Advances and offsets are in the original font's units, with positive Y upward. `drawGlyphs` accepts glyph 0 (`.notdef`).
 
-Use `glyphClustersFromShaping(source, glyphs, face, direction, { range: { start, end } })` to build these clusters from positioned glyphs with UTF-16 cluster offsets into `source`. Omit the range for a run that spans the whole string. The helper validates the run, returns clusters in source order and keeps glyphs within each cluster in painting order. A run without glyphs returns no clusters and contributes no text to extraction. See [drawing a positioned run](../../docs/writing.md#drawing-a-positioned-run) for usage and placement in both directions.
+Use `glyphClustersFromShaping(source, glyphs, face, direction, { range: { start, end } })` to build these clusters from positioned glyphs with UTF-16 cluster offsets into `source`. Omit the range for a run that spans the whole string. The helper validates the run, returns clusters in source order and keeps glyphs within each cluster in painting order. A run without glyphs returns no clusters and contributes no text to extraction. See [drawing a positioned run](https://github.com/eve0415/pdfwright/blob/main/docs/writing.md#drawing-a-positioned-run) for usage and placement in both directions.
 
 Supply clusters in logical source order, including in right-to-left runs. For a horizontal right-to-left run with glyph origins at the left edges of their advances, start the matrix at the run's right edge and use a negative `xAdvance` with the same negative `xOffset` for each glyph. Keep glyphs whose painting order differs from their source order within one cluster and position them with advances and offsets. `extractText` follows the supplied cluster order, so applying the replacement text rules below returns the logical source text even when the glyph origins run right to left.
 

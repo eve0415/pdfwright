@@ -2,7 +2,22 @@
   "name": "@pdfwright/core",
   "version": "0.0.0",
   "description": "The core package of pdfwright, a TypeScript PDF library for print production.",
+  "keywords": [
+    "cloudflare-workers",
+    "cmyk",
+    "icc",
+    "pdf",
+    "pdf-renderer",
+    "pdf-x",
+    "prepress",
+    "print",
+    "spot-color",
+    "typescript"
+  ],
+  "homepage": "https://github.com/eve0415/pdfwright/tree/main/packages/core#readme",
+  "bugs": "https://github.com/eve0415/pdfwright/issues",
   "license": "MIT OR Apache-2.0",
+  "author": "eve0415",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/eve0415/pdfwright.git",
@@ -51,7 +66,8 @@
         "types": "./dist/testing.d.ts",
         "default": "./dist/testing.js"
       }
-    }
+    },
+    "access": "public"
   },
   "scripts": {
     "build": "tsdown",
