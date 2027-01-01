@@ -139,12 +139,18 @@ Both packages carry the same version and are released together by `.github/workf
 
 1. Set the new `version` in every `packages/*/package.json` in one pull request and merge it.
 2. Once CI has passed on that commit of `main`, push a signed tag of it: `git tag -s v0.1.0 -m v0.1.0 && git push origin v0.1.0`. The workflow refuses a tag that is unsigned, names another version, or points at a commit that is not on `main` or has not passed CI.
-3. Run `pnpm stage approve`, which lists the staged packages and approves the chosen ones in dependency order.
+3. Once the workflow has staged both packages, check that it ran for your tag, then run `pnpm stage approve`, which lists them and approves the chosen ones in dependency order.
 4. Publish the draft GitHub release.
 
-Run the workflow by hand from the Actions tab to rehearse the build and the packing without staging anything. A version with a prerelease suffix, such as `0.2.0-beta.1`, is staged under the `next` tag. npm refuses to stage a version that is already staged, so reject it with `pnpm stage reject <stage-id>` before rerunning a failed release.
+Run the workflow by hand from the Actions tab to rehearse the build and the packing without staging anything. A version with a prerelease suffix, such as `0.2.0-beta.1`, is staged under the `next` tag. npm refuses to stage a version that is already staged, so if only one package was staged, reject it with `pnpm stage reject <stage-id>` and rerun the failed jobs. An approved version can be neither rejected nor staged again, so if only one package was approved and the other cannot be, release a new version of both.
 
-The workflow's filename and its `release` environment are part of each package's trusted publisher on npm, so changing either breaks publishing until the trusted publisher is replaced.
+The checks live in the workflow file of the pushed tag, so these settings are what stop a changed copy of it from staging:
+
+- The `release` environment allows deployments only from `v*` tags and requires a reviewer. GitHub creates a missing environment without any protection, so it must exist before the first release.
+- A tag ruleset restricts who can create, move and delete `v*` tags.
+- Each package's trusted publisher on npm names this repository, `release.yaml` and the `release` environment, and allows staging only. Renaming the file or the environment breaks publishing until the trusted publisher is replaced.
+
+npm accepts a trusted publisher only for a package that exists, and drops a new one that has no successful publish within two days. Before the first release of a new package, a maintainer therefore stages a stub of it by hand, which makes npm create the public placeholder version `0.0.0-stage`, rejects the stub, and adds the trusted publisher with `npm trust github <package> --file release.yaml --repo eve0415/pdfwright --env release --allow-stage-publish`.
 
 ## Commits
 

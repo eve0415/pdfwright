@@ -10,6 +10,9 @@ on:
 
 permissions: {}
 
+# Other workflow runs can write a cache, and pnpm/setup restores its lockfile verdicts even with its own cache off.
+cache-mode: none
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
@@ -64,15 +67,16 @@ jobs:
             exit 1
           fi
 
-      - name: Check that the tag is annotated and signed
+      # The tag is read by name, so its target is compared too: a tag moved since this run started must not vouch for this commit.
+      - name: Check that the tag is annotated, signed and on this commit
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           read -r type sha < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq '"\(.object.type) \(.object.sha)"')
-          if [ "$type" != tag ] || [ "$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .verification.verified)" != true ]; then
-            echo "::error::$GITHUB_REF_NAME is not an annotated tag with a signature GitHub verifies."
+          if [ "$type" != tag ] || [ "$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq '"\(.verification.verified) \(.tag) \(.object.sha)"')" != "true $GITHUB_REF_NAME $GITHUB_SHA" ]; then
+            echo "::error::$GITHUB_REF_NAME is not an annotated tag of $GITHUB_SHA with a signature GitHub verifies."
             exit 1
           fi
 
@@ -93,7 +97,7 @@ jobs:
             exit 1
           fi
 
-  # Holds no credential, because it runs third-party code, and restores no cache, because other workflow runs can write one.
+  # Holds no credential, because it runs third-party code.
   pack:
     name: Build and pack
     needs: plan
