@@ -165,11 +165,9 @@ jobs:
             pnpm stage publish "$tarball" --tag "$NPM_TAG" --provenance --no-git-checks --ignore-scripts | tee -a staged.txt
           done
           {
-            echo 'Approve these from a maintainer’s machine with `pnpm stage approve`, then publish the draft GitHub release.'
+            echo "Approve these with 'pnpm stage approve', then publish the draft GitHub release."
             echo
-            echo '```'
-            cat staged.txt
-            echo '```'
+            sed 's/^/    /' staged.txt
           } >> "$GITHUB_STEP_SUMMARY"
 
   # A draft, because the version is not on npm until a maintainer approves it, and a published release is immutable.
