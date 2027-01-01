@@ -17,7 +17,7 @@
   "devDependencies": {
     "@cloudflare/oxlint-config": "0.4.0",
     "@cloudflare/vitest-plugin": "1.13.2",
-    "@cloudflare/workers-types": "5.20261227.1",
+    "@cloudflare/workers-types": "5.20261229.1",
     "@pdfwright/core": "workspace:*",
     "@pdfwright/illustrator": "workspace:*",
     "@types/node": "26.6.12",
@@ -35,7 +35,7 @@
     "playwright": "1.66.1",
     "rolldown": "1.6.0",
     "tsdown": "0.23.13",
-    "tsrs": "7.1.0",
+    "tsrs": "7.1.1",
     "vitest": "5.1.2"
   },
   "devEngines": {
